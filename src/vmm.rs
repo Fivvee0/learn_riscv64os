@@ -1,0 +1,86 @@
+use bitflags::bitflags;
+use riscv::register::satp;
+
+// RISCV64 Sv39 uses 64 bits Page Table Entry which are formatted like this:
+// ____10____|____44___|____10____
+// Must be zero|Physical Page Number|Permissions
+// 0000000000_0001111_0001111_0001111_0000000111
+// Physical Page Number:
+// 3x Virtual Page Number for Sv39 every with 9 bits (0-511)
+// 1x Physical 4096B page
+// Permission
+// V | R | W
+// Exists, you can read it, you can write into it
+
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PteFlags: u64 {
+        const V = 1 << 0; // Valid - does page even exists
+        const R = 1 << 1; // Read - can you read the page
+        const W = 1 << 2; // Write - can you write into the page
+        const X = 1 << 3; // Execute - can you execute the page
+        const U = 1 << 4; // User - is it users (1) or kernel (0)
+        const G = 1 << 5; // Global - should be in cache every time
+        const A = 1 << 6; // Accessed - was it read by someone after zerozing it
+        const D = 1 << 7; // Dirty - was it modified by someone after zerozing it
+        const RE1 = 1 << 8; // Reserved 1
+        const RE2 = 1 << 9; // Reserved 2
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy)]
+pub struct PageTableEntry(pub u64);
+
+impl PageTableEntry {
+    pub fn flags(&self) -> PteFlags {
+        todo!()
+    }
+    pub fn is_valid(&self) -> bool {
+        todo!()
+    }
+    pub fn set(&mut self, ppn: u64, flags: PteFlags) {
+        todo!()
+    }
+    pub fn ppn(&self) -> u64 {
+        todo!()
+    }
+}
+
+#[repr(C, align(4096))]
+pub struct PageTable {
+    pub entries: [PageTableEntry; 512],
+}
+
+impl PageTable {
+    pub fn zero(&mut self) {
+        todo!()
+    }
+    pub fn map_page(
+        &mut self,
+        phys_addr: u64,
+        virt_addr: u64,
+        flags: PteFlags,
+        hhdm_offset: u64,
+    ) -> u64 {
+        todo!()
+    }
+}
+
+pub fn init_vmm(hhdm: u64) -> &'static mut PageTable {
+    // Raw satp register layout:
+    // ____4____|___16___|________44________
+    // MODE | ASID | Physical Page Nr
+    // Modes:
+    // 0 - no paging, 8 - Sv39 paging, 9 - Sv48 paging, 10 - Sv57 paging
+    // ASID - Address Space Identifier - not important for now
+    let satp = satp::read();
+    assert_eq!(satp.mode(), satp::Mode::Sv39);
+
+    // Physical address layout after (satp.ppn() << 12):
+    // ____8____|________44________|____12____
+    //   Zero   | Physical Page Nr |  Offset (0)
+    // Add hhdm offset to access the root page (first) table via virtual memory
+    let root_virt = (satp.ppn() << 12) + hhdm as usize;
+    unsafe { &mut *(root_virt as *mut PageTable) }
+}

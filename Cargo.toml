@@ -5,15 +5,15 @@ edition = "2024"
 
 [dependencies]
 bitflags = "2.13.2"
-fdt = "0.1.5"
-goblin = { version = "0.10.7", default-features = false, features = ["elf64", "elf32", "endian_fd"] }
+#fdt = "0.1.5"
+#goblin = { version = "0.10.7", default-features = false, features = ["elf64", "elf32", "endian_fd"] }
 limine = "0.6.5"
 linked_list_allocator = "0.10.6"
 riscv = "0.16.1"
 sbi-rt = "0.0.4"
-spin = "0.12.3"
+#spin = "0.12.3"
 trapframe = "0.11.0"
-uart_16550 = "0.9.0"
+#uart_16550 = "0.9.0"
 
 [profile.release]
 opt-level = 3

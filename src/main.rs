@@ -4,8 +4,6 @@
 use limine::request::{HhdmRequest, MemmapRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
-// Limine requests are here for later because I am sure I will use them.
-
 #[used]
 #[unsafe(link_section = ".requests_start_marker")]
 pub static _START_MARKER: RequestsStartMarker = RequestsStartMarker::new();
@@ -26,7 +24,14 @@ pub static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
 #[unsafe(link_section = ".requests_end_marker")]
 pub static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
+extern crate alloc;
+
+mod allocator;
 mod panic;
+mod trap;
+mod vmm;
+
+use alloc::boxed::Box;
 use core::fmt::Write;
 use sbi_rt::console_write_byte;
 
@@ -46,6 +51,28 @@ impl Write for Kout {
 #[unsafe(no_mangle)]
 extern "C" fn kmain() {
     assert!(BASE_REVISION.is_supported());
+
+    unsafe {
+        trapframe::init();
+    }
+
+    let hhdm = HHDM_REQUEST
+        .response()
+        .expect("hddm request from limine failed")
+        .offset;
+
+    let memmap = MEMMAP_REQUEST.response().unwrap();
+
+    let (start_addr, end_addr) = allocator::init_heap(memmap, hhdm);
+    let _ = writeln!(
+        Kout,
+        "start of heap {start_addr:#X}, end of heap {end_addr:#X}, size {}MiB",
+        (end_addr - start_addr) / (1024 * 1024)
+    );
+
+    let x = Box::new(0b10101010);
+    let _ = writeln!(Kout, "value of x: {x}");
+
     let _ = writeln!(Kout, "hello!");
     loop {}
 }
