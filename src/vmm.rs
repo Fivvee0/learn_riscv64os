@@ -7,6 +7,8 @@ use riscv::register::satp;
 // 0000000000_0001111_0001111_0001111_0000000111
 // Physical Page Number:
 // 3x Virtual Page Number for Sv39 every with 9 bits (0-511)
+// 4x Virtual Page Number for Sv48 every with 9 bits (0-511)
+// 5x Virtual Page Number for Sv57 every with 9 bits (0-511)
 // 1x Physical 4096B page
 // Permission
 // V | R | W
@@ -33,17 +35,37 @@ bitflags! {
 pub struct PageTableEntry(pub u64);
 
 impl PageTableEntry {
-    pub fn flags(&self) -> PteFlags {
-        todo!()
+    pub fn flags(&self) -> Option<PteFlags> {
+        let pte = self.0;
+        // [ RESERVED (10) ] [ PPN (44) ][ FLAGS (10) ]
+        // [ 0000000000 ][ 0000000000000000000000000000 ][ 1111111111 ]
+        // & ----
+        // [ 0000000000 ][ 0000000000000000000000000000 ][ FLAGS ]
+        let flags = pte & ((1 << 10) - 1);
+        PteFlags::from_bits(flags)
     }
     pub fn is_valid(&self) -> bool {
-        todo!()
+        let pte = self.0;
+        // [ RESERVED (10) ] [ PPN (44) ][ FLAGS (10) ]
+        // [ 0000000000 ][ 0000000000000000000000000000 ][ 000000000_1 ]
+        // & ----
+        // [ 0000000000 ][ 0000000000000000000000000000 ][ 000000000_VALID_FLAG ]
+        let valid = pte & 1;
+        if valid == 1 { true } else { false }
     }
     pub fn set(&mut self, ppn: u64, flags: PteFlags) {
-        todo!()
+        let mut ppn_val = ppn << 10;
+        let flags_to_set = flags.bits();
+
+        ppn_val = ppn_val | flags_to_set;
+
+        self.0 = ppn_val;
     }
     pub fn ppn(&self) -> u64 {
-        todo!()
+        let mut pte = self.0;
+        pte = pte >> 10;
+        pte = pte & ((1 << 44) - 1);
+        pte
     }
 }
 
@@ -54,7 +76,7 @@ pub struct PageTable {
 
 impl PageTable {
     pub fn zero(&mut self) {
-        todo!()
+        self.entries.fill(PageTableEntry(0));
     }
     pub fn map_page(
         &mut self,
@@ -75,7 +97,6 @@ pub fn init_vmm(hhdm: u64) -> &'static mut PageTable {
     // 0 - no paging, 8 - Sv39 paging, 9 - Sv48 paging, 10 - Sv57 paging
     // ASID - Address Space Identifier - not important for now
     let satp = satp::read();
-    assert_eq!(satp.mode(), satp::Mode::Sv39);
 
     // Physical address layout after (satp.ppn() << 12):
     // ____8____|________44________|____12____
