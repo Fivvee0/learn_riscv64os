@@ -1,5 +1,7 @@
+use crate::HHDM;
 use alloc::boxed::Box;
 use bitflags::bitflags;
+use core::sync::atomic::Ordering;
 use riscv::register::{satp, satp::Mode};
 
 // RISCV64 Sv39 uses 64 bits Page Table Entry which are formatted like this:
@@ -14,6 +16,11 @@ use riscv::register::{satp, satp::Mode};
 // Permission
 // V | R | W
 // Exists, you can read it, you can write into it
+
+#[inline(always)]
+pub fn hhdm_offset() -> u64 {
+    HHDM.load(Ordering::Relaxed)
+}
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,14 +86,7 @@ impl PageTable {
     pub fn zero(&mut self) {
         self.entries.fill(PageTableEntry(0));
     }
-    pub fn map_page(
-        &mut self,
-        phys_addr: u64,
-        virt_addr: u64,
-        flags: PteFlags,
-        hhdm_offset: u64,
-        sv: Mode,
-    ) {
+    pub fn map_page(&mut self, phys_addr: u64, virt_addr: u64, flags: PteFlags, sv: Mode) {
         let levels = match sv {
             Mode::Sv39 => 3,
             Mode::Sv48 => 4,
@@ -112,13 +112,13 @@ impl PageTable {
                     entries: [PageTableEntry(0); 512],
                 });
                 let pt_virt = Box::into_raw(pt) as u64;
-                let pt_phys = pt_virt - hhdm_offset;
+                let pt_phys = pt_virt - hhdm_offset();
 
                 entry.set(pt_phys >> 12, PteFlags::V);
             }
 
             let pt_phys = entry.ppn() << 12;
-            let pt_virt = (pt_phys + hhdm_offset) as *mut PageTable;
+            let pt_virt = (pt_phys + hhdm_offset()) as *mut PageTable;
             current_table = unsafe { &mut *pt_virt };
         }
 
@@ -133,7 +133,7 @@ impl PageTable {
     }
 }
 
-pub fn init_vmm(hhdm: u64) -> &'static mut PageTable {
+pub fn init_vmm() -> &'static mut PageTable {
     // Raw satp register layout:
     // ____4____|___16___|________44________
     // MODE | ASID | Physical Page Nr
@@ -146,6 +146,6 @@ pub fn init_vmm(hhdm: u64) -> &'static mut PageTable {
     // ____8____|________44________|____12____
     //   Zero   | Physical Page Nr |  Offset (0)
     // Add hhdm offset to access the root page (first) table via virtual memory
-    let root_virt = (satp.ppn() << 12) + hhdm as usize;
+    let root_virt = (satp.ppn() << 12) + (hhdm_offset() as usize);
     unsafe { &mut *(root_virt as *mut PageTable) }
 }
