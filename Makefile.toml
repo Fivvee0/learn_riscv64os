@@ -1,0 +1,102 @@
+[env]
+PROJ_NAME = "learn_riscv64os"
+TARGET = "riscv64gc-unknown-none-elf"
+KERNEL_BIN = "target/${TARGET}/release/${PROJ_NAME}"
+
+OVMF_CODE = "/usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd"
+
+CARGO = "cargo"
+QEMU = "qemu-system-riscv64"
+
+QEMU_MACHINE = "virt"
+QEMU_MEMORY = "512M"
+
+ISO_ROOT = "iso_root"
+LIMINE_DIR = "limine"
+LIMINE_VER = "v12.11.3"
+LIMINE_URL = "https://github.com/Limine-Bootloader/Limine/releases/download/${LIMINE_VER}/limine-binary.tar.gz"
+
+[tasks.default]
+alias = "build"
+
+[tasks.all]
+alias = "build"
+
+[tasks.build]
+dependencies = [
+    "copy-kernel",
+    "copy-limine-conf",
+    "copy-limine-efi",
+]
+
+[tasks.run]
+dependencies = ["build"]
+command = "${QEMU}"
+args = [
+    "-M", "${QEMU_MACHINE}",
+    "-m", "${QEMU_MEMORY}",
+    "-nographic",
+    "-drive", "if=pflash,unit=0,format=raw,file=${OVMF_CODE},readonly=on",
+    "-drive", "file=fat:rw:${ISO_ROOT},format=raw",
+]
+
+[tasks.build-kernel]
+command = "${CARGO}"
+args = [
+    "build",
+    "--release"
+]
+
+[tasks.check]
+command = "${CARGO}"
+args = ["check"]
+
+[tasks.fmt]
+command = "${CARGO}"
+args = ["fmt"]
+
+[tasks.clippy]
+command = "${CARGO}"
+args = ["clippy", "--", "-D", "warnings"]
+
+[tasks.limine]
+script = '''
+set -e
+rm -rf "${LIMINE_DIR}"
+mkdir -p "${LIMINE_DIR}"
+curl -fL "${LIMINE_URL}" | tar -xz -C "${LIMINE_DIR}" --strip-components=1
+'''
+
+[tasks.ensure-limine]
+condition = { files_not_exist = ["${LIMINE_DIR}/BOOTRISCV64.EFI"] }
+run_task = "limine"
+
+[tasks.copy-kernel]
+dependencies = ["build-kernel"]
+script = '''
+set -e
+mkdir -p "${ISO_ROOT}/boot"
+cp "${KERNEL_BIN}" "${ISO_ROOT}/boot/kernel"
+'''
+
+[tasks.copy-limine-conf]
+script = '''
+set -e
+mkdir -p "${ISO_ROOT}/boot/limine"
+cp limine.conf "${ISO_ROOT}/boot/limine/limine.conf"
+'''
+
+[tasks.copy-limine-efi]
+dependencies = ["ensure-limine"]
+script = '''
+set -e
+mkdir -p "${ISO_ROOT}/EFI/BOOT"
+cp "${LIMINE_DIR}/BOOTRISCV64.EFI" "${ISO_ROOT}/EFI/BOOT/BOOTRISCV64.EFI"
+'''
+
+[tasks.clean]
+script = '''
+set -e
+${CARGO} clean
+rm -rf "${ISO_ROOT}"
+'''

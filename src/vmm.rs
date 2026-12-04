@@ -4,7 +4,7 @@ use bitflags::bitflags;
 use core::sync::atomic::Ordering;
 use riscv::register::{satp, satp::Mode};
 
-// RISCV64 Sv39 uses 64 bits Page Table Entry which are formatted like this:
+// RISCV64 uses 64 bits Page Table Entry which are formatted like this:
 // ____10____|____44___|____10____
 // Must be zero|Physical Page Number|Permissions
 // 0000000000_0001111_0001111_0001111_0000000111
