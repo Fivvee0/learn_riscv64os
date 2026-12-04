@@ -1,4 +1,4 @@
-use crate::vmm::hhdm_offset;
+use crate::vmm;
 use alloc::alloc::{Layout, alloc_zeroed, dealloc};
 
 pub const PAGE_SIZE: usize = 4096;
@@ -12,10 +12,10 @@ pub fn alloc_page() -> Option<u64> {
     if virt_ptr.is_null() {
         return None;
     }
-    Some((virt_ptr as u64) - hhdm_offset())
+    Some(vmm::virt_to_phys(virt_ptr as u64))
 }
 
 pub unsafe fn free_page(phys_addr: u64) {
-    let virt_ptr = (phys_addr + hhdm_offset()) as *mut u8;
+    let virt_ptr = vmm::phys_to_virt(phys_addr) as *mut u8;
     unsafe { dealloc(virt_ptr, PAGE_LAYOUT) };
 }

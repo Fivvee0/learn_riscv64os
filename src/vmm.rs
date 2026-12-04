@@ -1,5 +1,5 @@
 use crate::HHDM;
-use alloc::boxed::Box;
+use crate::pmm;
 use bitflags::bitflags;
 use core::sync::atomic::Ordering;
 use riscv::register::{satp, satp::Mode};
@@ -16,11 +16,6 @@ use riscv::register::{satp, satp::Mode};
 // Permission
 // V | R | W
 // Exists, you can read it, you can write into it
-
-#[inline(always)]
-pub fn hhdm_offset() -> u64 {
-    HHDM.load(Ordering::Relaxed)
-}
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,17 +103,13 @@ impl PageTable {
             let entry = &mut current_table.entries[vpn[level] as usize];
 
             if !entry.is_valid() {
-                let pt = Box::new(PageTable {
-                    entries: [PageTableEntry(0); 512],
-                });
-                let pt_virt = Box::into_raw(pt) as u64;
-                let pt_phys = pt_virt - hhdm_offset();
+                let pt_phys = pmm::alloc_page().expect("OOM (probably)");
 
                 entry.set(pt_phys >> 12, PteFlags::V);
             }
 
             let pt_phys = entry.ppn() << 12;
-            let pt_virt = (pt_phys + hhdm_offset()) as *mut PageTable;
+            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
             current_table = unsafe { &mut *pt_virt };
         }
 
@@ -146,6 +137,17 @@ pub fn init_vmm() -> &'static mut PageTable {
     // ____8____|________44________|____12____
     //   Zero   | Physical Page Nr |  Offset (0)
     // Add hhdm offset to access the root page (first) table via virtual memory
-    let root_virt = (satp.ppn() << 12) + (hhdm_offset() as usize);
+    let root_phys = (satp.ppn() << 12) as u64;
+    let root_virt = phys_to_virt(root_phys) as usize;
     unsafe { &mut *(root_virt as *mut PageTable) }
+}
+
+#[inline]
+pub fn phys_to_virt(phys_addr: u64) -> u64 {
+    phys_addr + HHDM.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn virt_to_phys(virt_addr: u64) -> u64 {
+    virt_addr - HHDM.load(Ordering::Relaxed)
 }

@@ -30,28 +30,16 @@ mod allocator;
 mod panic;
 mod pmm;
 mod trap;
+mod uart;
 mod vmm;
 
 use alloc::boxed::Box;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 use riscv::register::satp;
-use sbi_rt::console_write_byte;
+use uart::{Kout, Uart};
 
 pub static HHDM: AtomicU64 = AtomicU64::new(0);
-
-// TODO: Move this.
-
-pub struct Kout;
-
-impl Write for Kout {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for &b in s.as_bytes() {
-            console_write_byte(b);
-        }
-        Ok(())
-    }
-}
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() {
@@ -99,6 +87,18 @@ extern "C" fn kmain() {
         let val2 = ptr.add(1).read_volatile();
         let _ = writeln!(Kout, "0x00: {val1:#X}, 0x08: {val2:#X}");
     }
+
+    // init uart
+    root_pt.map_page(
+        uart::UART_ADDR,
+        vmm::phys_to_virt(uart::UART_ADDR),
+        vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
+        satp::read().mode(),
+    );
+    Uart::init();
+
+    // test uart
+    let _ = writeln!(Uart, "hello but from uart!");
 
     // test heap
     let x = Box::new(0b10101010);
