@@ -4,8 +4,8 @@ use core::panic::PanicInfo;
 
 #[panic_handler]
 fn panic(panic: &PanicInfo) -> ! {
+    let _ = writeln!(Kout, "panic: {panic}");
     loop {
-        let _ = writeln!(Kout, "panic: {panic}");
         riscv::asm::wfi();
     }
 }

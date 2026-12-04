@@ -1,5 +1,6 @@
+use alloc::boxed::Box;
 use bitflags::bitflags;
-use riscv::register::satp;
+use riscv::register::{satp, satp::Mode};
 
 // RISCV64 Sv39 uses 64 bits Page Table Entry which are formatted like this:
 // ____10____|____44___|____10____
@@ -84,8 +85,51 @@ impl PageTable {
         virt_addr: u64,
         flags: PteFlags,
         hhdm_offset: u64,
-    ) -> u64 {
-        todo!()
+        sv: Mode,
+    ) {
+        let levels = match sv {
+            Mode::Sv39 => 3,
+            Mode::Sv48 => 4,
+            Mode::Sv57 => 5,
+            _ => panic!("unsupported paging type"),
+        };
+
+        let vpn = [
+            (virt_addr >> 12) & 0x1FF,
+            (virt_addr >> 21) & 0x1FF,
+            (virt_addr >> 30) & 0x1FF,
+            (virt_addr >> 39) & 0x1FF,
+            (virt_addr >> 48) & 0x1FF,
+        ];
+
+        let mut current_table = self;
+
+        for level in (1..levels).rev() {
+            let entry = &mut current_table.entries[vpn[level] as usize];
+
+            if !entry.is_valid() {
+                let pt = Box::new(PageTable {
+                    entries: [PageTableEntry(0); 512],
+                });
+                let pt_virt = Box::into_raw(pt) as u64;
+                let pt_phys = pt_virt - hhdm_offset;
+
+                entry.set(pt_phys >> 12, PteFlags::V);
+            }
+
+            let pt_phys = entry.ppn() << 12;
+            let pt_virt = (pt_phys + hhdm_offset) as *mut PageTable;
+            current_table = unsafe { &mut *pt_virt };
+        }
+
+        let leaf = &mut current_table.entries[vpn[0] as usize];
+
+        leaf.set(
+            phys_addr >> 12,
+            flags | PteFlags::V | PteFlags::A | PteFlags::D,
+        );
+
+        riscv::asm::sfence_vma(0, virt_addr as usize);
     }
 }
 
