@@ -3,7 +3,7 @@
 
 use limine::request::{
     BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, ExecutableCmdlineRequest,
-    FramebufferRequest, HhdmRequest, MemmapRequest, MemmapRespData, ModulesRequest, Response,
+    FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest,
 };
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
@@ -56,6 +56,8 @@ extern crate alloc;
 mod uart;
 mod allocator;
 mod dev;
+mod fs;
+mod logger;
 mod mem;
 mod panic;
 mod plic;
@@ -76,6 +78,9 @@ extern "C" fn kmain() -> ! {
     // check for supported limine revision
     assert!(BASE_REVISION.is_supported());
 
+    // init logger
+    logger::init(log::LevelFilter::Trace);
+
     // trap init
     unsafe {
         trapframe::init();
@@ -93,13 +98,13 @@ extern "C" fn kmain() -> ! {
         .response()
         .expect("cmdline request failed")
         .cmdline();
-    kprintln!("cmdline: {cmdline}");
+    log::info!("cmdline: {cmdline}");
 
     // check for modules
-    //let modules = MODULES_REQUEST
-    //    .response()
-    //    .expect("modules request failed")
-    //    .modules();
+    let modules = MODULES_REQUEST
+        .response()
+        .expect("modules request failed")
+        .modules();
 
     // check for bootloader info
     let boot_info = BOOTLOADER_INFO_REQUEST
@@ -107,7 +112,7 @@ extern "C" fn kmain() -> ! {
         .expect("bootloader info request failed");
     let boot_name = boot_info.name();
     let boot_version = boot_info.version();
-    kprintln!("bootloader name: {boot_name}, {boot_version}");
+    log::info!("bootloader name: {boot_name}, {boot_version}");
 
     // check for framebuffer
     //let fb = FB_REQUEST
@@ -121,18 +126,27 @@ extern "C" fn kmain() -> ! {
         .expect("kernel address not found");
     let krnl_addr_virt = krnl.virtual_base;
     let krnl_addr_phys = krnl.physical_base;
-    kprintln!("kernel physical addr: {krnl_addr_phys:#X}, virtual addr: {krnl_addr_virt:#X}");
-
-    // init dtb
-    let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
-    let devices = dev::parse_dtb(dtb_ptr);
+    log::trace!("kernel physical addr: {krnl_addr_phys:#X}, virtual addr: {krnl_addr_virt:#X}");
 
     // init heap
     let claimed = allocator::init_heap();
-    kprintln!("heap size {}MiB", claimed / (1024 * 1024));
+    log::trace!("heap size {}MiB", claimed / (1024 * 1024));
 
-    // test opensbi print
-    kprintln!("test opensbi print");
+    // check for initrd
+    for module_file in modules {
+        let name = module_file.path();
+        let data = module_file.data();
+        log::trace!("module {name} loaded");
+
+        if name == "/boot/initrd.tar.zst" {
+            fs::init_from_module(data);
+            log::trace!("loaded initrd");
+        }
+
+        // right now we arent using everything else
+        let freed = mem::reclaim_module(data.as_ptr() as u64, data.len() as u64);
+        log::trace!("reclaimed {} KiB from module {name}", freed / 1024);
+    }
 
     // init vmm
     let root_pt = vmm::init_vmm();
@@ -143,7 +157,10 @@ extern "C" fn kmain() -> ! {
     let old_satp = riscv::register::satp::read().bits();
     vmm::activate(root_pt);
     let new_satp = riscv::register::satp::read().bits();
-    kprintln!("satp: {old_satp:#x} -> {new_satp:#x}");
+    log::trace!("satp: {old_satp:#x} -> {new_satp:#x}");
+
+    // test opensbi print
+    kprintln!("opensbi test print");
 
     // test vmm
     let page = pmm::alloc_page().expect("OOM (probably)");
@@ -159,10 +176,36 @@ extern "C" fn kmain() -> ! {
         ptr.add(1).write_volatile(0x1234);
         let val1 = ptr.read_volatile();
         let val2 = ptr.add(1).read_volatile();
-        kprintln!("0x00: {val1:#X}, 0x08: {val2:#X}"); // uart not yet inited
+        log::debug!("0x00: {val1:#X}, 0x08: {val2:#X}");
     }
     root_pt.unmap_page(virt_addr);
     pmm::free_page(page);
+
+    let new_stack_top = vmm::alloc_kernel_stack(root_pt);
+    *vmm::KERNEL_PT.lock() = Some(root_pt);
+
+    unsafe {
+        vmm::switch_stack_and_jump(new_stack_top, kmain_stage2);
+    }
+}
+
+extern "C" fn kmain_stage2() -> ! {
+    // get back root_pt
+    let mut pt_guard = vmm::KERNEL_PT.lock();
+    let root_pt = pt_guard.as_deref_mut().expect("root_pt doesn't exist");
+
+    // init dtb
+    let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
+    let devices = dev::parse_dtb(dtb_ptr);
+
+    // claim memory
+    let reclaimed = mem::reclaim_bootloader();
+    log::trace!(
+        "reclaimed {} MiB from bootloader",
+        reclaimed / (1024 * 1024)
+    );
+    let claimed = allocator::claim_all_free();
+    log::trace!("heap got {} MiB more", claimed / (1024 * 1024));
 
     // init plic
     plic::init(root_pt, devices.plic, devices.plic_ndev);
@@ -173,6 +216,8 @@ extern "C" fn kmain() -> ! {
 
     // init uart
     Uart::init(root_pt, devices.uart);
+    logger::switch_to_uart();
+    log::info!("switched logger to uart");
 
     // init rtc
     let rtc_dev = Rtc::init(root_pt, devices.rtc);
@@ -180,20 +225,14 @@ extern "C" fn kmain() -> ! {
     // test rtc
     rtc_dev.get_time();
 
-    let new_stack_top = vmm::alloc_kernel_stack(root_pt);
-    unsafe {
-        vmm::switch_stack_and_jump(new_stack_top, kmain_stage2);
-    }
-}
-
-extern "C" fn kmain_stage2() -> ! {
-    let reclaimed = mem::reclaim_bootloader();
-    println!("reclaimed {} KiB from bootloader", reclaimed / 1024);
+    drop(pt_guard);
 
     // test heap
     let x = Box::new(0b10101010);
     println!("value of x: {x}");
     println!("hello!");
+
+    fs::ls();
 
     loop {
         riscv::asm::wfi();

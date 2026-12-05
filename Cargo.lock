@@ -9,6 +9,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c880a97d28a3681c0267bd29cff89621202715b065127cd445fa0f0fe0aa2880"
 
 [[package]]
+name = "autocfg"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
 name = "ax-riscv-plic"
 version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -102,11 +108,14 @@ dependencies = [
  "fdt",
  "goblin",
  "limine",
+ "log",
  "riscv",
  "riscv_goldfish",
  "sbi-rt",
  "spin",
+ "structured-zstd",
  "talc",
+ "tar-no-std",
  "the-memblock",
  "time",
  "trapframe",
@@ -145,6 +154,15 @@ name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
+
+[[package]]
+name = "num-traits"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+dependencies = [
+ "autocfg",
+]
 
 [[package]]
 name = "pastey"
@@ -316,6 +334,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "structured-zstd"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5541de742174ab5d5309a27acc720e231c4194ebb4a83e3671aaeb8736caad06"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -345,6 +369,17 @@ checksum = "9bdc62107e1a4c0a67e090afe41d515f95e3a4d0c6b14c9fdab8732613001497"
 dependencies = [
  "allocator-api2",
  "lock_api",
+]
+
+[[package]]
+name = "tar-no-std"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c282541bcce537197b72bfdd8528af1069b1eb9edc35c46f76cd5399b5cf5e5"
+dependencies = [
+ "bitflags",
+ "log",
+ "num-traits",
 ]
 
 [[package]]

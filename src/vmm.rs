@@ -7,6 +7,7 @@ use limine::memmap::{
 };
 use limine::request::MemmapResponse;
 use riscv::register::{satp, satp::Mode};
+use spin::Mutex;
 
 // RISCV64 uses 64 bits Page Table Entry which are formatted like this:
 // ____10____|____44___|____10____
@@ -20,6 +21,8 @@ use riscv::register::{satp, satp::Mode};
 // Permission
 // V | R | W
 // Exists, you can read it, you can write into it
+
+pub static KERNEL_PT: Mutex<Option<&'static mut PageTable>> = Mutex::new(None);
 
 pub const PAGE_SHIFT: u64 = 12;
 pub const PAGE_SIZE: u64 = 4096;

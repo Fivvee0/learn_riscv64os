@@ -29,3 +29,13 @@ pub fn reclaim_bootloader() -> u64 {
 
     total
 }
+
+pub fn reclaim_module(virt_addr: u64, size: u64) -> u64 {
+    let phys_start = crate::vmm::virt_to_phys(virt_addr);
+    let aligned_size = size.next_multiple_of(4096);
+
+    let mut mb = MEMBLOCK.lock();
+    mb.add(phys_start, aligned_size)
+        .expect("module reclaim error");
+    aligned_size
+}

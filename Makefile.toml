@@ -26,6 +26,7 @@ alias = "build"
 dependencies = [
     "copy-kernel",
     "copy-limine-conf",
+    "build-initrd",
     "copy-limine-efi",
 ]
 
@@ -84,6 +85,16 @@ script = '''
 set -e
 mkdir -p "${ISO_ROOT}/boot/limine"
 cp limine.conf "${ISO_ROOT}/boot/limine/limine.conf"
+'''
+
+[tasks.build-initrd]
+script = '''
+set -e
+mkdir -p "${ISO_ROOT}/boot/"
+TMP_TAR="${ISO_ROOT}/boot/initrd.tar"
+
+tar --format=ustar -cf "${TMP_TAR}" -C initrd .
+zstd -f -19 --rm "${TMP_TAR}" -o "${ISO_ROOT}/boot/initrd.tar.zst"
 '''
 
 [tasks.copy-limine-efi]

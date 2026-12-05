@@ -19,6 +19,9 @@ bit_field = "0.10.4"
 talc = "5.2.0"
 riscv_goldfish = "0.1.1"
 time = { version = "0.3.55", default-features = false }
+tar-no-std = "0.6.0"
+structured-zstd = { version = "0.4.4", default-features = false }
+log = { version = "0.4.35", default-features = false }
 
 [profile.release]
 opt-level = 3
