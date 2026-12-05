@@ -2,8 +2,8 @@
 #![no_main]
 
 use limine::request::{
-    BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, FramebufferRequest, HhdmRequest,
-    MemmapRequest, ModulesRequest,
+    BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, ExecutableCmdlineRequest,
+    FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest,
 };
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
@@ -38,6 +38,10 @@ pub static EXEC_ADDR_REQUEST: ExecutableAddressRequest = ExecutableAddressReques
 #[used]
 #[unsafe(link_section = ".requests")]
 pub static MODULES_REQUEST: ModulesRequest = ModulesRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static CMDLINE_REQUEST: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -80,14 +84,50 @@ extern "C" fn kmain() {
     // load hhdm offset
     HHDM.call_once(|| HHDM_REQUEST.response().expect("hhdm request failed").offset);
 
-    // read limine memmap and init heap allocator
+    // read limine memmap and init memblock
     let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
     mem::init_memblock(memmap);
+
+    // check for cmdline
+    let cmdline = CMDLINE_REQUEST
+        .response()
+        .expect("cmdline request failed")
+        .cmdline();
+    kprintln!("cmdline: {cmdline}");
+
+    // check for modules
+    //let modules = MODULES_REQUEST
+    //    .response()
+    //    .expect("modules request failed")
+    //    .modules();
+
+    // check for bootloader info
+    let boot_info = BOOTLOADER_INFO_REQUEST
+        .response()
+        .expect("bootloader info request failed");
+    let boot_name = boot_info.name();
+    let boot_version = boot_info.version();
+    kprintln!("bootloader name: {boot_name}, {boot_version}");
+
+    // check for framebuffer
+    //let fb = FB_REQUEST
+    //    .response()
+    //    .expect("framebuffer request failed")
+    //    .framebuffers();
+
+    // kernel address
+    let krnl = EXEC_ADDR_REQUEST
+        .response()
+        .expect("kernel address not found");
+    let krnl_addr_virt = krnl.virtual_base;
+    let krnl_addr_phys = krnl.physical_base;
+    kprintln!("kernel physical addr: {krnl_addr_phys:#X}, virtual addr: {krnl_addr_virt:#X}");
 
     // init dtb
     let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
     let devices = dev::parse_dtb(dtb_ptr);
 
+    // init heap
     let claimed = allocator::init_heap();
     kprintln!("heap size {}MiB", claimed / (1024 * 1024));
 
@@ -116,15 +156,20 @@ extern "C" fn kmain() {
     root_pt.unmap_page(virt_addr);
     pmm::free_page(page);
 
+    // init uart
     Uart::init(root_pt, devices.uart);
 
+    // init plic
     plic::init(root_pt, devices.plic, devices.plic_ndev);
+    // register uart irq
     if let Some(uart_irq) = devices.uart.irq {
         plic::enable_irq(uart_irq);
     }
 
+    // init rtc
     let rtc_dev = Rtc::init(root_pt, devices.rtc);
 
+    // test rtc
     rtc_dev.get_time();
 
     // test heap
