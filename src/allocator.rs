@@ -1,10 +1,11 @@
 use crate::vmm;
 use limine::memmap::MEMMAP_USABLE;
 use limine::request::MemmapResponse;
-use linked_list_allocator::LockedHeap;
+use spin::Mutex;
+use talc::{TalcLock, source::Manual};
 
 #[global_allocator]
-static ALLOCATOR: LockedHeap = LockedHeap::empty();
+static ALLOCATOR: TalcLock<Mutex<()>, Manual> = TalcLock::new(Manual);
 
 pub fn init_heap(memmap: &MemmapResponse) -> (u64, u64) {
     let region = memmap
@@ -21,7 +22,8 @@ pub fn init_heap(memmap: &MemmapResponse) -> (u64, u64) {
     unsafe {
         ALLOCATOR
             .lock()
-            .init(heap_start as *mut u8, heap_size as usize);
+            .claim(heap_start as *mut u8, heap_size as usize)
+            .expect("failed to init heap");
     }
     (heap_start, heap_end)
 }
