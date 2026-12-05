@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
 
-use limine::request::{DtbRequest, HhdmRequest, MemmapRequest};
+use limine::request::{
+    BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, FramebufferRequest, HhdmRequest,
+    MemmapRequest, ModulesRequest,
+};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
 #[used]
@@ -25,6 +28,21 @@ pub static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
 pub static DTB_REQUEST: DtbRequest = DtbRequest::new();
 
 #[used]
+#[unsafe(link_section = ".requests")]
+pub static FB_REQUEST: FramebufferRequest = FramebufferRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static EXEC_ADDR_REQUEST: ExecutableAddressRequest = ExecutableAddressRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static MODULES_REQUEST: ModulesRequest = ModulesRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static BOOTLOADER_INFO_REQUEST: BootloaderInfoRequest = BootloaderInfoRequest::new();
+
 #[unsafe(link_section = ".requests_end_marker")]
 pub static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
@@ -43,6 +61,7 @@ mod trap;
 mod vmm;
 
 use alloc::boxed::Box;
+use rtc::Rtc;
 use spin::Once;
 use uart::Uart;
 
@@ -97,57 +116,16 @@ extern "C" fn kmain() {
     root_pt.unmap_page(virt_addr);
     pmm::free_page(page);
 
-    // init plic
-    let plic_phys = devices.plic.base;
-    let plic_size = devices.plic.size;
-    for offset in (0..plic_size).step_by(4096) {
-        let p = plic_phys + offset;
-        root_pt.map_page(
-            p,
-            vmm::phys_to_virt(p),
-            vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-        );
-    }
+    Uart::init(root_pt, devices.uart);
 
-    plic::init(devices.plic.base, devices.plic_ndev);
+    plic::init(root_pt, devices.plic, devices.plic_ndev);
     if let Some(uart_irq) = devices.uart.irq {
         plic::enable_irq(uart_irq);
     }
 
-    // init uart
-    let uart_phys = devices.uart.base;
-    let uart_virt = vmm::phys_to_virt(uart_phys);
-    root_pt.map_page(
-        uart_phys,
-        uart_virt,
-        vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-    );
+    let rtc_dev = Rtc::init(root_pt, devices.rtc);
 
-    Uart::init(devices.uart);
-
-    // init rtc
-    let rtc_phys = devices.rtc.base;
-    let rtc_virt = vmm::phys_to_virt(rtc_phys);
-    root_pt.map_page(
-        rtc_phys,
-        rtc_virt,
-        vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-    );
-
-    // test rtc
-    rtc::get_time(rtc_virt);
-
-    // init plic
-    let plic_phys = devices.plic.base;
-    let plic_size = devices.plic.size;
-    for offset in (0..plic_size).step_by(4096) {
-        let p = plic_phys + offset;
-        root_pt.map_page(
-            p,
-            vmm::phys_to_virt(p),
-            vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-        );
-    }
+    rtc_dev.get_time();
 
     // test heap
     let x = Box::new(0b10101010);

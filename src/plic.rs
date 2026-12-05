@@ -1,4 +1,5 @@
-use crate::vmm;
+use crate::dev::DeviceInfo;
+use crate::vmm::PageTable;
 use ax_riscv_plic::{PLICRegs, Plic};
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
@@ -9,8 +10,8 @@ const S_MODE_CONTEXT: usize = 1;
 
 static PLIC: Mutex<Option<Plic>> = Mutex::new(None);
 
-pub fn init(plic_phys_base: u64, ndev: u32) {
-    let virt_addr = vmm::phys_to_virt(plic_phys_base) as *mut PLICRegs;
+pub fn init(root_pt: &mut PageTable, plic_device: DeviceInfo, ndev: u32) {
+    let virt_addr = root_pt.map_mmio(plic_device.base, plic_device.size) as *mut PLICRegs;
     let base_ptr = NonNull::new(virt_addr).expect("invalid PLIC virt addr");
     let mut plic = unsafe { Plic::new(base_ptr) };
 

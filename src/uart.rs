@@ -5,6 +5,7 @@ use core::ptr::NonNull;
 use spin::Mutex;
 use spin::Once;
 use uart_16550::{Config, Uart16550, backend::MmioBackend, spec::registers::IER};
+use vmm::PageTable;
 
 static UART: Mutex<Option<Uart16550<MmioBackend>>> = Mutex::new(None);
 
@@ -13,7 +14,11 @@ pub static IRQ_UART: Once<u32> = Once::new();
 pub struct Uart;
 
 impl Uart {
-    pub fn init(uart_device: DeviceInfo) {
+    pub fn init(root_pt: &mut PageTable, uart_device: DeviceInfo) {
+        let phys_base = uart_device.base;
+        let size = uart_device.size;
+        root_pt.map_mmio(phys_base, size);
+
         let ptr = vmm::phys_to_virt(uart_device.base) as *mut u8;
         IRQ_UART.call_once(|| uart_device.irq.expect("irq not found for uart"));
         let mmio_address = NonNull::new(ptr).unwrap();

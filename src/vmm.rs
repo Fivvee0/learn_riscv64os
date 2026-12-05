@@ -170,6 +170,21 @@ impl PageTable {
 
         riscv::asm::sfence_vma(0, virt_addr as usize);
     }
+
+    pub fn map_mmio(&mut self, phys_base: u64, size: u64) -> u64 {
+        let start = phys_base & !(PAGE_SIZE - 1);
+        let end = (phys_base + size).next_multiple_of(PAGE_SIZE);
+
+        for phys in (start..end).step_by(PAGE_SIZE as usize) {
+            self.map_page(
+                phys,
+                phys_to_virt(phys),
+                PteFlags::V | PteFlags::R | PteFlags::W,
+            );
+        }
+
+        phys_to_virt(phys_base)
+    }
 }
 
 pub fn init_vmm() -> &'static mut PageTable {
