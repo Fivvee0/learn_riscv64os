@@ -34,10 +34,10 @@ mod uart;
 mod vmm;
 
 use alloc::boxed::Box;
-use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 use riscv::register::satp;
-use uart::{Kout, Uart};
+use sbi_rt::{NoReason, Shutdown, system_reset};
+use uart::Uart;
 
 pub static HHDM: AtomicU64 = AtomicU64::new(0);
 
@@ -61,11 +61,13 @@ extern "C" fn kmain() {
     // read limine memmap and init heap allocator
     let memmap = MEMMAP_REQUEST.response().unwrap();
     let (start_addr, end_addr) = allocator::init_heap(memmap);
-    let _ = writeln!(
-        Kout,
+    kprintln!(
         "start of heap {start_addr:#X}, end of heap {end_addr:#X}, size {}MiB",
         (end_addr - start_addr) / (1024 * 1024)
     );
+
+    // test opensbi print
+    kprintln!("test opensbi print");
 
     // init vmm
     let root_pt = vmm::init_vmm();
@@ -85,7 +87,7 @@ extern "C" fn kmain() {
         ptr.add(1).write_volatile(0x1234);
         let val1 = ptr.read_volatile();
         let val2 = ptr.add(1).read_volatile();
-        let _ = writeln!(Kout, "0x00: {val1:#X}, 0x08: {val2:#X}");
+        kprintln!("0x00: {val1:#X}, 0x08: {val2:#X}"); // uart not yet inited
     }
 
     // init uart
@@ -97,15 +99,15 @@ extern "C" fn kmain() {
     );
     Uart::init();
 
-    // test uart
-    let _ = writeln!(Uart, "hello but from uart!");
-
     // test heap
     let x = Box::new(0b10101010);
-    let _ = writeln!(Kout, "value of x: {x}");
+    println!("value of x: {x}");
 
-    // test print
-    let _ = writeln!(Kout, "hello!");
+    // test uart
+    println!("hello!");
+
+    // shutdown
+    system_reset(Shutdown, NoReason);
 
     // loop
     loop {

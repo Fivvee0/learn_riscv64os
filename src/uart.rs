@@ -1,5 +1,5 @@
 use crate::vmm;
-use core::fmt::Write;
+use core::fmt::{self, Write};
 use core::ptr::NonNull;
 use spin::Mutex;
 use uart_16550::{Config, Uart16550, backend::MmioBackend};
@@ -30,6 +30,8 @@ impl Write for Uart {
     }
 }
 
+// opensbi print (for early boot stage)
+
 use sbi_rt::console_write_byte;
 
 pub struct Kout;
@@ -41,4 +43,26 @@ impl Write for Kout {
         }
         Ok(())
     }
+}
+
+pub fn _print(args: fmt::Arguments) {
+    // turn off interrupts to don't get uart blocked
+    riscv::interrupt::supervisor::free(|| {
+        Uart.write_fmt(args).unwrap();
+    });
+}
+
+pub fn _kprint(args: core::fmt::Arguments) {
+    let _ = Kout.write_fmt(args);
+}
+
+#[macro_export]
+macro_rules! kprintln {
+    () => ($crate::uart::_kprint(format_args!("\n")));
+    ($($arg:tt)*) => ($crate::uart::_kprint(format_args!("{}\n", format_args!($($arg)*))));
+}
+#[macro_export]
+macro_rules! println {
+    () => ($crate::uart::_print(format_args!("\n")));
+    ($($arg:tt)*) => ($crate::uart::_print(format_args!("{}\n", format_args!($($arg)*))));
 }

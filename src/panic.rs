@@ -1,10 +1,9 @@
-use crate::Kout;
-use core::fmt::Write;
+use crate::kprintln;
 use core::panic::PanicInfo;
 
 #[panic_handler]
 fn panic(panic: &PanicInfo) -> ! {
-    let _ = writeln!(Kout, "panic: {panic}");
+    kprintln!("panic: {panic}");
     loop {
         riscv::asm::wfi();
     }
