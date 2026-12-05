@@ -16,7 +16,7 @@ riscv = "0.16.1"
 sbi-rt = "0.0.4"
 the-memblock = "0.3.0"
 trapframe = "0.11.0"
-bit = "0.1.1"
+bit_field = "0.10.4"
 
 [profile.release]
 opt-level = 3
