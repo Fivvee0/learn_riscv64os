@@ -8,7 +8,7 @@ OVMF_CODE = "/usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd"
 CARGO = "cargo"
 QEMU = "qemu-system-riscv64"
 
-QEMU_MACHINE = "virt"
+QEMU_MACHINE = "virt,acpi=off"
 QEMU_MEMORY = "512M"
 
 ISO_ROOT = "iso_root"

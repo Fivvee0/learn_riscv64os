@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use limine::request::{HhdmRequest, MemmapRequest};
+use limine::request::{DtbRequest, HhdmRequest, MemmapRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
 #[used]
@@ -21,21 +21,26 @@ pub static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 pub static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
 
 #[used]
+#[unsafe(link_section = ".requests")]
+pub static DTB_REQUEST: DtbRequest = DtbRequest::new();
+
+#[used]
 #[unsafe(link_section = ".requests_end_marker")]
 pub static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 extern crate alloc;
 
 mod allocator;
+mod dev;
 mod mem;
 mod panic;
 mod pmm;
+mod rtc;
 mod trap;
 mod uart;
 mod vmm;
 
 use alloc::boxed::Box;
-use riscv::register::satp;
 use sbi_rt::{NoReason, Shutdown, system_reset};
 use spin::Once;
 use uart::Uart;
@@ -53,15 +58,10 @@ extern "C" fn kmain() {
     }
 
     // load hhdm offset
-    HHDM.call_once(|| {
-        HHDM_REQUEST
-            .response()
-            .expect("hhdm request from limine failed")
-            .offset
-    });
+    HHDM.call_once(|| HHDM_REQUEST.response().expect("hhdm request failed").offset);
 
     // read limine memmap and init heap allocator
-    let memmap = MEMMAP_REQUEST.response().unwrap();
+    let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
     mem::init_memblock(memmap);
 
     let claimed = allocator::init_heap();
@@ -99,6 +99,20 @@ extern "C" fn kmain() {
         vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
     );
     Uart::init();
+
+    // test and init rtc
+    let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
+    let devices = dev::parse_dtb(dtb_ptr);
+
+    let rtc_phys = devices.rtc.base;
+    let rtc_virt = vmm::phys_to_virt(rtc_phys);
+    root_pt.map_page(
+        rtc_phys,
+        rtc_virt,
+        vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
+    );
+
+    rtc::get_time(rtc_virt);
 
     // test heap
     let x = Box::new(0b10101010);
