@@ -2,6 +2,10 @@ use crate::HHDM;
 use crate::pmm;
 use bit_field::BitField;
 use bitflags::bitflags;
+use limine::memmap::{
+    MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_EXECUTABLE_AND_MODULES, MEMMAP_FRAMEBUFFER, MEMMAP_USABLE,
+};
+use limine::request::MemmapResponse;
 use riscv::register::{satp, satp::Mode};
 
 // RISCV64 uses 64 bits Page Table Entry which are formatted like this:
@@ -74,6 +78,7 @@ impl PageTable {
     pub fn zero(&mut self) {
         self.entries.fill(PageTableEntry(0));
     }
+
     pub fn map_page(&mut self, phys_addr: u64, virt_addr: u64, flags: PteFlags) {
         assert!(
             phys_addr.is_multiple_of(PAGE_SIZE),
@@ -194,15 +199,21 @@ pub fn init_vmm() -> &'static mut PageTable {
     // Modes:
     // 0 - no paging, 8 - Sv39 paging, 9 - Sv48 paging, 10 - Sv57 paging
     // ASID - Address Space Identifier - not important for now
-    let satp = satp::read();
+    //let satp = satp::read();
 
     // Physical address layout after (satp.ppn() << 12):
     // ____8____|________44________|____12____
     //   Zero   | Physical Page Nr |  Offset (0)
     // Add hhdm offset to access the root page (first) table via virtual memory
-    let root_phys = (satp.ppn() << PAGE_SHIFT) as u64;
-    let root_virt = phys_to_virt(root_phys) as usize;
-    unsafe { &mut *(root_virt as *mut PageTable) }
+    //let root_phys = (satp.ppn() << PAGE_SHIFT) as u64;
+    //let root_virt = phys_to_virt(root_phys) as usize;
+    //unsafe { &mut *(root_virt as *mut PageTable) }
+
+    let root_phys = pmm::alloc_page().expect("OOM while allocating root page table");
+    let root_virt = phys_to_virt(root_phys) as *mut PageTable;
+    let pt = unsafe { &mut *root_virt };
+    pt.zero();
+    pt
 }
 
 #[inline]
@@ -213,4 +224,104 @@ pub fn phys_to_virt(phys_addr: u64) -> u64 {
 #[inline]
 pub fn virt_to_phys(virt_addr: u64) -> u64 {
     virt_addr - unsafe { *HHDM.get_unchecked() } // we are sure that it exists
+}
+
+unsafe extern "C" {
+    static __text_start: u8;
+    static __text_end: u8;
+    static __rodata_start: u8;
+    static __rodata_end: u8;
+    static __data_start: u8;
+    static __data_end: u8;
+}
+
+pub fn map_kernel(root_pt: &mut PageTable, phys_base: u64, virt_base: u64) {
+    let mut map_range = |start: *const u8, end: *const u8, flags: PteFlags| {
+        let start_v = start as u64;
+        let end_v = end as u64;
+
+        for virt in (start_v..end_v).step_by(4096) {
+            let phys = phys_base + (virt - virt_base);
+            root_pt.map_page(phys, virt, flags);
+        }
+    };
+
+    // .text -> R | X
+    map_range(
+        &raw const __text_start,
+        &raw const __text_end,
+        PteFlags::V | PteFlags::R | PteFlags::X,
+    );
+    // .rodata -> R
+    map_range(
+        &raw const __rodata_start,
+        &raw const __rodata_end,
+        PteFlags::V | PteFlags::R,
+    );
+    // .data + .bss -> R | W
+    map_range(
+        &raw const __data_start,
+        &raw const __data_end,
+        PteFlags::V | PteFlags::R | PteFlags::W,
+    );
+}
+
+pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
+    for entry in memmap.entries() {
+        match entry.type_ {
+            MEMMAP_USABLE
+            | MEMMAP_BOOTLOADER_RECLAIMABLE
+            | MEMMAP_EXECUTABLE_AND_MODULES
+            | MEMMAP_FRAMEBUFFER => {
+                let start = entry.base;
+                let end = entry.base + entry.length;
+
+                for phys in (start..end).step_by(4096) {
+                    let virt = phys_to_virt(phys);
+                    root_pt.map_page(phys, virt, PteFlags::V | PteFlags::R | PteFlags::W);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn activate(root_pt: &PageTable) {
+    let root_virt = root_pt as *const PageTable as u64;
+    let root_phys = virt_to_phys(root_virt);
+    let current_mode = satp::read().mode();
+
+    unsafe {
+        satp::set(current_mode, 0, (root_phys >> PAGE_SHIFT) as usize);
+        riscv::asm::sfence_vma_all();
+    }
+}
+
+pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
+pub const KERNEL_STACK_PAGES: u64 = 16; // 16*PAGE_SIZE = 64 KiB
+
+pub fn alloc_kernel_stack(root_pt: &mut PageTable) -> u64 {
+    // Page below (KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) * PAGE_SIZE)
+    // isn't mapped as it is a guard page
+    for i in 0..KERNEL_STACK_PAGES {
+        let phys = pmm::alloc_page().expect("OOM allocating kernel stack");
+        let virt = KERNEL_STACK_TOP - (i + 1) * PAGE_SIZE;
+        root_pt.map_page(phys, virt, PteFlags::V | PteFlags::R | PteFlags::W);
+    }
+
+    riscv::asm::sfence_vma_all();
+    KERNEL_STACK_TOP
+}
+
+pub unsafe fn switch_stack_and_jump(new_sp: u64, target: extern "C" fn() -> !) -> ! {
+    unsafe {
+        core::arch::asm!(
+            "mv sp, {new_sp}",
+            "mv fp, zero",
+            "jr {target}",
+            new_sp = in(reg) new_sp,
+            target = in(reg) target,
+            options(noreturn)
+        );
+    }
 }

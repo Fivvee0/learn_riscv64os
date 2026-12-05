@@ -3,7 +3,7 @@
 
 use limine::request::{
     BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, ExecutableCmdlineRequest,
-    FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest,
+    FramebufferRequest, HhdmRequest, MemmapRequest, MemmapRespData, ModulesRequest, Response,
 };
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 
@@ -72,7 +72,7 @@ use uart::Uart;
 pub static HHDM: Once<u64> = Once::new();
 
 #[unsafe(no_mangle)]
-extern "C" fn kmain() {
+extern "C" fn kmain() -> ! {
     // check for supported limine revision
     assert!(BASE_REVISION.is_supported());
 
@@ -137,6 +137,14 @@ extern "C" fn kmain() {
     // init vmm
     let root_pt = vmm::init_vmm();
 
+    // own
+    vmm::map_kernel(root_pt, krnl_addr_phys, krnl_addr_virt);
+    vmm::map_hhdm(root_pt, memmap);
+    let old_satp = riscv::register::satp::read().bits();
+    vmm::activate(root_pt);
+    let new_satp = riscv::register::satp::read().bits();
+    kprintln!("satp: {old_satp:#x} -> {new_satp:#x}");
+
     // test vmm
     let page = pmm::alloc_page().expect("OOM (probably)");
     let virt_addr = 0xd44a_000;
@@ -156,9 +164,6 @@ extern "C" fn kmain() {
     root_pt.unmap_page(virt_addr);
     pmm::free_page(page);
 
-    // init uart
-    Uart::init(root_pt, devices.uart);
-
     // init plic
     plic::init(root_pt, devices.plic, devices.plic_ndev);
     // register uart irq
@@ -166,20 +171,30 @@ extern "C" fn kmain() {
         plic::enable_irq(uart_irq);
     }
 
+    // init uart
+    Uart::init(root_pt, devices.uart);
+
     // init rtc
     let rtc_dev = Rtc::init(root_pt, devices.rtc);
 
     // test rtc
     rtc_dev.get_time();
 
+    let new_stack_top = vmm::alloc_kernel_stack(root_pt);
+    unsafe {
+        vmm::switch_stack_and_jump(new_stack_top, kmain_stage2);
+    }
+}
+
+extern "C" fn kmain_stage2() -> ! {
+    let reclaimed = mem::reclaim_bootloader();
+    println!("reclaimed {} KiB from bootloader", reclaimed / 1024);
+
     // test heap
     let x = Box::new(0b10101010);
     println!("value of x: {x}");
-
-    // test uart
     println!("hello!");
 
-    // loop
     loop {
         riscv::asm::wfi();
     }
