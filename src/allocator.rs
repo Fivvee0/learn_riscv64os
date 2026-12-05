@@ -3,27 +3,39 @@ use limine::memmap::MEMMAP_USABLE;
 use limine::request::MemmapResponse;
 use spin::Mutex;
 use talc::{TalcLock, source::Manual};
+use the_memblock::MemblockFlags;
 
 #[global_allocator]
 static ALLOCATOR: TalcLock<Mutex<()>, Manual> = TalcLock::new(Manual);
 
-pub fn init_heap(memmap: &MemmapResponse) -> (u64, u64) {
-    let region = memmap
-        .entries()
-        .iter()
-        .filter(|entry| entry.type_ == MEMMAP_USABLE)
-        .max_by_key(|entry| entry.length)
-        .expect("no ram for kernel heap");
+pub fn init_heap() -> u64 {
+    let mut mb = crate::mem::MEMBLOCK.lock();
+    let mut alloc = ALLOCATOR.lock();
+    let mut total_claimed = 0;
 
-    let heap_start = vmm::phys_to_virt(region.base);
-    let heap_size = region.length;
-    let heap_end = heap_start + heap_size;
+    let mut claimed_ranges = [(0, 0); 64];
+    let mut count = 0;
 
-    unsafe {
-        ALLOCATOR
-            .lock()
-            .claim(heap_start as *mut u8, heap_size as usize)
-            .expect("failed to init heap");
+    for (start, end) in mb.free_mem_ranges(MemblockFlags::empty()) {
+        let len = end - start;
+
+        let virt_start = vmm::phys_to_virt(start) as *mut u8;
+        unsafe {
+            if alloc.claim(virt_start, len as usize).is_some() {
+                total_claimed += len;
+                if count < claimed_ranges.len() {
+                    claimed_ranges[count] = (start, len);
+                    count += 1;
+                }
+            }
+        }
     }
-    (heap_start, heap_end)
+
+    for &(start, len) in &claimed_ranges[..count] {
+        mb.reserve(start, len).expect("failed to reserve heap");
+    }
+
+    assert!(total_claimed > 0, "no ram for kernel heap");
+
+    total_claimed
 }

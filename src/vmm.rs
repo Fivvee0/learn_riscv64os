@@ -1,5 +1,6 @@
 use crate::HHDM;
 use crate::pmm;
+use bit_field::BitField;
 use bitflags::bitflags;
 use riscv::register::{satp, satp::Mode};
 
@@ -15,6 +16,9 @@ use riscv::register::{satp, satp::Mode};
 // Permission
 // V | R | W
 // Exists, you can read it, you can write into it
+
+pub const PAGE_SHIFT: u64 = 12;
+pub const PAGE_SIZE: u64 = 4096;
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,36 +42,26 @@ pub struct PageTableEntry(pub u64);
 
 impl PageTableEntry {
     pub fn flags(&self) -> Option<PteFlags> {
-        let pte = self.0;
         // [ RESERVED (10) ] [ PPN (44) ][ FLAGS (10) ]
         // [ 0000000000 ][ 0000000000000000000000000000 ][ 1111111111 ]
         // & ----
         // [ 0000000000 ][ 0000000000000000000000000000 ][ FLAGS ]
-        let flags = pte & ((1 << 10) - 1);
-        PteFlags::from_bits(flags)
+        PteFlags::from_bits(self.0.get_bits(0..=9))
     }
     pub fn is_valid(&self) -> bool {
-        let pte = self.0;
         // [ RESERVED (10) ] [ PPN (44) ][ FLAGS (10) ]
         // [ 0000000000 ][ 0000000000000000000000000000 ][ 000000000_1 ]
         // & ----
         // [ 0000000000 ][ 0000000000000000000000000000 ][ 000000000_VALID_FLAG ]
-        let valid = pte & 1;
-        if valid == 1 { true } else { false }
+        self.0.get_bit(0)
     }
     pub fn set(&mut self, ppn: u64, flags: PteFlags) {
-        let mut ppn_val = ppn << 10;
-        let flags_to_set = flags.bits();
-
-        ppn_val = ppn_val | flags_to_set;
-
-        self.0 = ppn_val;
+        self.0 = 0;
+        self.0.set_bits(0..=9, flags.bits());
+        self.0.set_bits(10..=53, ppn);
     }
     pub fn ppn(&self) -> u64 {
-        let mut pte = self.0;
-        pte = pte >> 10;
-        pte = pte & ((1 << 44) - 1);
-        pte
+        self.0.get_bits(10..=53)
     }
 }
 
@@ -80,7 +74,16 @@ impl PageTable {
     pub fn zero(&mut self) {
         self.entries.fill(PageTableEntry(0));
     }
-    pub fn map_page(&mut self, phys_addr: u64, virt_addr: u64, flags: PteFlags, sv: Mode) {
+    pub fn map_page(&mut self, phys_addr: u64, virt_addr: u64, flags: PteFlags) {
+        assert!(
+            phys_addr.is_multiple_of(PAGE_SIZE),
+            "unaligned physical address: {phys_addr:#x}"
+        );
+        assert!(
+            virt_addr.is_multiple_of(PAGE_SIZE),
+            "unaligned virtual address"
+        );
+        let sv = satp::read().mode();
         let levels = match sv {
             Mode::Sv39 => 3,
             Mode::Sv48 => 4,
@@ -89,11 +92,11 @@ impl PageTable {
         };
 
         let vpn = [
-            (virt_addr >> 12) & 0x1FF,
-            (virt_addr >> 21) & 0x1FF,
-            (virt_addr >> 30) & 0x1FF,
-            (virt_addr >> 39) & 0x1FF,
-            (virt_addr >> 48) & 0x1FF,
+            virt_addr.get_bits(12..=20),
+            virt_addr.get_bits(21..=29),
+            virt_addr.get_bits(30..=38),
+            virt_addr.get_bits(39..=47),
+            virt_addr.get_bits(48..=56),
         ];
 
         let mut current_table = self;
@@ -104,10 +107,10 @@ impl PageTable {
             if !entry.is_valid() {
                 let pt_phys = pmm::alloc_page().expect("OOM (probably)");
 
-                entry.set(pt_phys >> 12, PteFlags::V);
+                entry.set(pt_phys >> PAGE_SHIFT, PteFlags::V);
             }
 
-            let pt_phys = entry.ppn() << 12;
+            let pt_phys = entry.ppn() << PAGE_SHIFT;
             let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
             current_table = unsafe { &mut *pt_virt };
         }
@@ -115,9 +118,55 @@ impl PageTable {
         let leaf = &mut current_table.entries[vpn[0] as usize];
 
         leaf.set(
-            phys_addr >> 12,
+            phys_addr >> PAGE_SHIFT,
             flags | PteFlags::V | PteFlags::A | PteFlags::D,
         );
+
+        riscv::asm::sfence_vma(0, virt_addr as usize);
+    }
+
+    pub fn unmap_page(&mut self, virt_addr: u64) {
+        assert!(
+            virt_addr.is_multiple_of(PAGE_SIZE),
+            "unaligned virtual address"
+        );
+        let sv = satp::read().mode();
+        let levels = match sv {
+            Mode::Sv39 => 3,
+            Mode::Sv48 => 4,
+            Mode::Sv57 => 5,
+            _ => panic!("unsupported paging type"),
+        };
+
+        let vpn = [
+            virt_addr.get_bits(12..=20),
+            virt_addr.get_bits(21..=29),
+            virt_addr.get_bits(30..=38),
+            virt_addr.get_bits(39..=47),
+            virt_addr.get_bits(48..=56),
+        ];
+
+        let mut current_table = self;
+
+        for level in (1..levels).rev() {
+            let entry = &mut current_table.entries[vpn[level] as usize];
+
+            if !entry.is_valid() {
+                return;
+            }
+
+            let pt_phys = entry.ppn() << PAGE_SHIFT;
+            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
+            current_table = unsafe { &mut *pt_virt };
+        }
+
+        let leaf = &mut current_table.entries[vpn[0] as usize];
+
+        if !leaf.is_valid() {
+            return;
+        }
+
+        *leaf = PageTableEntry(0);
 
         riscv::asm::sfence_vma(0, virt_addr as usize);
     }
@@ -136,7 +185,7 @@ pub fn init_vmm() -> &'static mut PageTable {
     // ____8____|________44________|____12____
     //   Zero   | Physical Page Nr |  Offset (0)
     // Add hhdm offset to access the root page (first) table via virtual memory
-    let root_phys = (satp.ppn() << 12) as u64;
+    let root_phys = (satp.ppn() << PAGE_SHIFT) as u64;
     let root_virt = phys_to_virt(root_phys) as usize;
     unsafe { &mut *(root_virt as *mut PageTable) }
 }

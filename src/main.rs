@@ -27,6 +27,7 @@ pub static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 extern crate alloc;
 
 mod allocator;
+mod mem;
 mod panic;
 mod pmm;
 mod trap;
@@ -61,11 +62,10 @@ extern "C" fn kmain() {
 
     // read limine memmap and init heap allocator
     let memmap = MEMMAP_REQUEST.response().unwrap();
-    let (start_addr, end_addr) = allocator::init_heap(memmap);
-    kprintln!(
-        "start of heap {start_addr:#X}, end of heap {end_addr:#X}, size {}MiB",
-        (end_addr - start_addr) / (1024 * 1024)
-    );
+    mem::init_memblock(memmap);
+
+    let claimed = allocator::init_heap();
+    kprintln!("heap size {}MiB", claimed / (1024 * 1024));
 
     // test opensbi print
     kprintln!("test opensbi print");
@@ -80,7 +80,6 @@ extern "C" fn kmain() {
         page,
         virt_addr,
         vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-        satp::read().mode(),
     );
     let ptr = virt_addr as *mut u64;
     unsafe {
@@ -90,13 +89,14 @@ extern "C" fn kmain() {
         let val2 = ptr.add(1).read_volatile();
         kprintln!("0x00: {val1:#X}, 0x08: {val2:#X}"); // uart not yet inited
     }
+    root_pt.unmap_page(virt_addr);
+    pmm::free_page(page);
 
     // init uart
     root_pt.map_page(
         uart::UART_ADDR,
         vmm::phys_to_virt(uart::UART_ADDR),
         vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-        satp::read().mode(),
     );
     Uart::init();
 

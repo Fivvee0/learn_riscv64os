@@ -1,8 +1,7 @@
-use crate::vmm;
+use crate::vmm::{self, PAGE_SIZE};
 use alloc::alloc::{Layout, alloc_zeroed, dealloc};
 
-pub const PAGE_SIZE: usize = 4096;
-const PAGE_LAYOUT: Layout = match Layout::from_size_align(PAGE_SIZE, PAGE_SIZE) {
+const PAGE_LAYOUT: Layout = match Layout::from_size_align(PAGE_SIZE as usize, PAGE_SIZE as usize) {
     Ok(layout) => layout,
     Err(_) => panic!("Invalid PAGE_LAYOUT"),
 };
@@ -15,7 +14,11 @@ pub fn alloc_page() -> Option<u64> {
     Some(vmm::virt_to_phys(virt_ptr as u64))
 }
 
-pub unsafe fn free_page(phys_addr: u64) {
+pub fn free_page(phys_addr: u64) {
+    assert!(
+        phys_addr.is_multiple_of(PAGE_SIZE),
+        "unaligned physical address: {phys_addr:#x}"
+    );
     let virt_ptr = vmm::phys_to_virt(phys_addr) as *mut u8;
     unsafe { dealloc(virt_ptr, PAGE_LAYOUT) };
 }
