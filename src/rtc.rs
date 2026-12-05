@@ -1,4 +1,3 @@
-use crate::println;
 use riscv_goldfish::Rtc;
 use time::OffsetDateTime;
 

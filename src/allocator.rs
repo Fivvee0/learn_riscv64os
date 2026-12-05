@@ -1,6 +1,4 @@
 use crate::vmm;
-use limine::memmap::MEMMAP_USABLE;
-use limine::request::MemmapResponse;
 use spin::Mutex;
 use talc::{TalcLock, source::Manual};
 use the_memblock::MemblockFlags;

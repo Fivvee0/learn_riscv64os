@@ -15,9 +15,6 @@ pub struct PlatformDevices {
     pub plic: DeviceInfo,
     pub plic_ndev: u32,
     pub rtc: DeviceInfo,
-    pub syscon: DeviceInfo,
-    pub poweroff_val: u32,
-    pub reboot_val: u32,
 }
 
 pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
@@ -80,37 +77,10 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
         })
         .expect("rtc not found");
 
-    let syscon = fdt
-        .find_compatible(&["syscon"])
-        .map(|node| {
-            let reg = node.reg().unwrap().next().unwrap();
-            DeviceInfo {
-                base: reg.starting_address as u64,
-                size: reg.size.expect("can't read size of syscon") as u64,
-                irq: None,
-            }
-        })
-        .expect("syscon not found");
-
-    let poweroff_val = fdt
-        .find_compatible(&["syscon-poweroff"])
-        .and_then(|n| n.property("value"))
-        .and_then(|p| p.as_usize())
-        .expect("poweroff val not found") as u32;
-
-    let reboot_val = fdt
-        .find_compatible(&["syscon-reboot"])
-        .and_then(|n| n.property("value"))
-        .and_then(|p| p.as_usize())
-        .expect("reboot val not found") as u32;
-
     PlatformDevices {
         uart,
         plic,
         plic_ndev,
         rtc,
-        syscon,
-        poweroff_val,
-        reboot_val,
     }
 }

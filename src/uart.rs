@@ -1,23 +1,34 @@
+use crate::dev::DeviceInfo;
 use crate::vmm;
 use core::fmt::{self, Write};
 use core::ptr::NonNull;
 use spin::Mutex;
-use uart_16550::{Config, Uart16550, backend::MmioBackend};
-
-pub const UART_ADDR: u64 = 0x1000_0000;
+use spin::Once;
+use uart_16550::{Config, Uart16550, backend::MmioBackend, spec::registers::IER};
 
 static UART: Mutex<Option<Uart16550<MmioBackend>>> = Mutex::new(None);
+
+pub static IRQ_UART: Once<u32> = Once::new();
 
 pub struct Uart;
 
 impl Uart {
-    pub fn init() {
-        let ptr = vmm::phys_to_virt(UART_ADDR) as *mut u8;
+    pub fn init(uart_device: DeviceInfo) {
+        let ptr = vmm::phys_to_virt(uart_device.base) as *mut u8;
+        IRQ_UART.call_once(|| uart_device.irq.expect("irq not found for uart"));
         let mmio_address = NonNull::new(ptr).unwrap();
         let mut uart = unsafe { Uart16550::new_mmio(mmio_address, 1).unwrap() };
         uart.init(Config::default())
             .expect("should init device successfully");
+
+        uart.enable_interrupts(IER::DATA_READY);
+
         *UART.lock() = Some(uart);
+    }
+    pub fn read_byte() -> Option<u8> {
+        UART.lock()
+            .as_mut()
+            .and_then(|uart| uart.try_receive_byte().ok())
     }
 }
 
@@ -54,6 +65,16 @@ pub fn _print(args: fmt::Arguments) {
 
 pub fn _kprint(args: core::fmt::Arguments) {
     let _ = Kout.write_fmt(args);
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => ($crate::uart::_print(format_args!($($arg)*)));
+}
+
+#[macro_export]
+macro_rules! kprint {
+    ($($arg:tt)*) => ($crate::uart::_kprint(format_args!($($arg)*)));
 }
 
 #[macro_export]

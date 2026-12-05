@@ -30,18 +30,19 @@ pub static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 extern crate alloc;
 
+#[macro_use]
+mod uart;
 mod allocator;
 mod dev;
 mod mem;
 mod panic;
+mod plic;
 mod pmm;
 mod rtc;
 mod trap;
-mod uart;
 mod vmm;
 
 use alloc::boxed::Box;
-use sbi_rt::{NoReason, Shutdown, system_reset};
 use spin::Once;
 use uart::Uart;
 
@@ -63,6 +64,10 @@ extern "C" fn kmain() {
     // read limine memmap and init heap allocator
     let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
     mem::init_memblock(memmap);
+
+    // init dtb
+    let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
+    let devices = dev::parse_dtb(dtb_ptr);
 
     let claimed = allocator::init_heap();
     kprintln!("heap size {}MiB", claimed / (1024 * 1024));
@@ -92,18 +97,35 @@ extern "C" fn kmain() {
     root_pt.unmap_page(virt_addr);
     pmm::free_page(page);
 
+    // init plic
+    let plic_phys = devices.plic.base;
+    let plic_size = devices.plic.size;
+    for offset in (0..plic_size).step_by(4096) {
+        let p = plic_phys + offset;
+        root_pt.map_page(
+            p,
+            vmm::phys_to_virt(p),
+            vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
+        );
+    }
+
+    plic::init(devices.plic.base, devices.plic_ndev);
+    if let Some(uart_irq) = devices.uart.irq {
+        plic::enable_irq(uart_irq);
+    }
+
     // init uart
+    let uart_phys = devices.uart.base;
+    let uart_virt = vmm::phys_to_virt(uart_phys);
     root_pt.map_page(
-        uart::UART_ADDR,
-        vmm::phys_to_virt(uart::UART_ADDR),
+        uart_phys,
+        uart_virt,
         vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
     );
-    Uart::init();
 
-    // test and init rtc
-    let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
-    let devices = dev::parse_dtb(dtb_ptr);
+    Uart::init(devices.uart);
 
+    // init rtc
     let rtc_phys = devices.rtc.base;
     let rtc_virt = vmm::phys_to_virt(rtc_phys);
     root_pt.map_page(
@@ -112,7 +134,20 @@ extern "C" fn kmain() {
         vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
     );
 
+    // test rtc
     rtc::get_time(rtc_virt);
+
+    // init plic
+    let plic_phys = devices.plic.base;
+    let plic_size = devices.plic.size;
+    for offset in (0..plic_size).step_by(4096) {
+        let p = plic_phys + offset;
+        root_pt.map_page(
+            p,
+            vmm::phys_to_virt(p),
+            vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
+        );
+    }
 
     // test heap
     let x = Box::new(0b10101010);
@@ -120,9 +155,6 @@ extern "C" fn kmain() {
 
     // test uart
     println!("hello!");
-
-    // shutdown
-    system_reset(Shutdown, NoReason);
 
     // loop
     loop {
