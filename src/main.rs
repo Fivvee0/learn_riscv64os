@@ -56,6 +56,7 @@ extern crate alloc;
 mod uart;
 mod allocator;
 mod dev;
+mod elf;
 mod fs;
 mod logger;
 mod mem;
@@ -232,7 +233,15 @@ extern "C" fn kmain_stage2() -> ! {
     println!("value of x: {x}");
     println!("hello!");
 
+    if let Some(hello_bin) = fs::read_file("./hello") {
+        let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
+        let exit_code = trap::run_user_process(loaded);
+        log::info!("hello exited with code: {exit_code}");
+    }
+
     fs::ls();
+
+    panic!("goodbye!");
 
     loop {
         riscv::asm::wfi();

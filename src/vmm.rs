@@ -70,6 +70,9 @@ impl PageTableEntry {
     pub fn ppn(&self) -> u64 {
         self.0.get_bits(10..=53)
     }
+    pub fn is_leaf(&self) -> bool {
+        self.0.get_bit(1) || self.0.get_bit(2) || self.0.get_bit(3)
+    }
 }
 
 #[repr(C, align(4096))]
@@ -193,6 +196,62 @@ impl PageTable {
 
         phys_to_virt(phys_base)
     }
+
+    pub fn free_user(&mut self) -> usize {
+        let sv = satp::read().mode();
+        let levels = match sv {
+            Mode::Sv39 => 3,
+            Mode::Sv48 => 4,
+            Mode::Sv57 => 5,
+            _ => panic!("unsupported paging type"),
+        };
+
+        let mut freed_pages = 0;
+
+        // Dolna połowa (0..256) w każdym trybie (Sv39/Sv48/Sv57) to przestrzeń U-mode.
+        // Górna połowa (256..512) to skopiowana przestrzeń kernela — jej nie ruszamy!
+        for i in 0..256 {
+            let entry = &self.entries[i];
+            if entry.is_valid() {
+                let child_phys = entry.ppn() << PAGE_SHIFT;
+                if entry.is_leaf() {
+                    pmm::free_page(child_phys);
+                    freed_pages += 1;
+                } else {
+                    freed_pages += Self::free_table_recursive(child_phys, levels - 2);
+                }
+            }
+        }
+
+        // Na koniec zwalniamy samą główną tablicę stron procesu
+        let root_phys = virt_to_phys(self as *mut PageTable as u64);
+        pmm::free_page(root_phys);
+        freed_pages + 1
+    }
+
+    fn free_table_recursive(table_phys: u64, level: usize) -> usize {
+        let mut freed = 0;
+        let table_virt = phys_to_virt(table_phys) as *const PageTable;
+        let table = unsafe { &*table_virt };
+
+        for i in 0..512 {
+            let entry = &table.entries[i];
+            if !entry.is_valid() {
+                continue;
+            }
+
+            let target_phys = entry.ppn() << PAGE_SHIFT;
+            if entry.is_leaf() || level == 0 {
+                pmm::free_page(target_phys);
+                freed += 1;
+            } else {
+                freed += Self::free_table_recursive(target_phys, level - 1);
+            }
+        }
+
+        pmm::free_page(table_phys);
+        freed + 1
+    }
 }
 
 pub fn init_vmm() -> &'static mut PageTable {
@@ -212,11 +271,7 @@ pub fn init_vmm() -> &'static mut PageTable {
     //let root_virt = phys_to_virt(root_phys) as usize;
     //unsafe { &mut *(root_virt as *mut PageTable) }
 
-    let root_phys = pmm::alloc_page().expect("OOM while allocating root page table");
-    let root_virt = phys_to_virt(root_phys) as *mut PageTable;
-    let pt = unsafe { &mut *root_virt };
-    pt.zero();
-    pt
+    alloc_page_table()
 }
 
 #[inline]
@@ -253,19 +308,19 @@ pub fn map_kernel(root_pt: &mut PageTable, phys_base: u64, virt_base: u64) {
     map_range(
         &raw const __text_start,
         &raw const __text_end,
-        PteFlags::V | PteFlags::R | PteFlags::X,
+        PteFlags::V | PteFlags::R | PteFlags::X | PteFlags::G,
     );
     // .rodata -> R
     map_range(
         &raw const __rodata_start,
         &raw const __rodata_end,
-        PteFlags::V | PteFlags::R,
+        PteFlags::V | PteFlags::R | PteFlags::G,
     );
     // .data + .bss -> R | W
     map_range(
         &raw const __data_start,
         &raw const __data_end,
-        PteFlags::V | PteFlags::R | PteFlags::W,
+        PteFlags::V | PteFlags::R | PteFlags::W | PteFlags::G,
     );
 }
 
@@ -281,7 +336,11 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
 
                 for phys in (start..end).step_by(4096) {
                     let virt = phys_to_virt(phys);
-                    root_pt.map_page(phys, virt, PteFlags::V | PteFlags::R | PteFlags::W);
+                    root_pt.map_page(
+                        phys,
+                        virt,
+                        PteFlags::V | PteFlags::R | PteFlags::W | PteFlags::G,
+                    );
                 }
             }
             _ => {}
@@ -309,7 +368,11 @@ pub fn alloc_kernel_stack(root_pt: &mut PageTable) -> u64 {
     for i in 0..KERNEL_STACK_PAGES {
         let phys = pmm::alloc_page().expect("OOM allocating kernel stack");
         let virt = KERNEL_STACK_TOP - (i + 1) * PAGE_SIZE;
-        root_pt.map_page(phys, virt, PteFlags::V | PteFlags::R | PteFlags::W);
+        root_pt.map_page(
+            phys,
+            virt,
+            PteFlags::V | PteFlags::R | PteFlags::W | PteFlags::G,
+        );
     }
 
     riscv::asm::sfence_vma_all();
@@ -327,4 +390,24 @@ pub unsafe fn switch_stack_and_jump(new_sp: u64, target: extern "C" fn() -> !) -
             options(noreturn)
         );
     }
+}
+
+pub fn alloc_page_table() -> &'static mut PageTable {
+    let root_phys = pmm::alloc_page().expect("OOM while allocating page table");
+    let root_virt = phys_to_virt(root_phys) as *mut PageTable;
+    let pt = unsafe { &mut *root_virt };
+    pt.zero();
+    pt
+}
+
+pub fn create_user_pt() -> &'static mut PageTable {
+    let user_pt = alloc_page_table();
+    let kernel_guard = KERNEL_PT.lock();
+    let kernel_pt = kernel_guard.as_ref().expect("KERNEL_PT not initialized");
+
+    for i in 256..512 {
+        user_pt.entries[i] = kernel_pt.entries[i];
+    }
+
+    user_pt
 }
