@@ -208,8 +208,6 @@ impl PageTable {
 
         let mut freed_pages = 0;
 
-        // Dolna połowa (0..256) w każdym trybie (Sv39/Sv48/Sv57) to przestrzeń U-mode.
-        // Górna połowa (256..512) to skopiowana przestrzeń kernela — jej nie ruszamy!
         for i in 0..256 {
             let entry = &self.entries[i];
             if entry.is_valid() {
@@ -223,7 +221,6 @@ impl PageTable {
             }
         }
 
-        // Na koniec zwalniamy samą główną tablicę stron procesu
         let root_phys = virt_to_phys(self as *mut PageTable as u64);
         pmm::free_page(root_phys);
         freed_pages + 1
