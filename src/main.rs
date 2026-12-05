@@ -34,12 +34,12 @@ mod uart;
 mod vmm;
 
 use alloc::boxed::Box;
-use core::sync::atomic::{AtomicU64, Ordering};
 use riscv::register::satp;
 use sbi_rt::{NoReason, Shutdown, system_reset};
+use spin::Once;
 use uart::Uart;
 
-pub static HHDM: AtomicU64 = AtomicU64::new(0);
+pub static HHDM: Once<u64> = Once::new();
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() {
@@ -52,11 +52,12 @@ extern "C" fn kmain() {
     }
 
     // load hhdm offset
-    let hhdm = HHDM_REQUEST
-        .response()
-        .expect("hddm request from limine failed")
-        .offset;
-    HHDM.store(hhdm, Ordering::Relaxed);
+    HHDM.call_once(|| {
+        HHDM_REQUEST
+            .response()
+            .expect("hhdm request from limine failed")
+            .offset
+    });
 
     // read limine memmap and init heap allocator
     let memmap = MEMMAP_REQUEST.response().unwrap();

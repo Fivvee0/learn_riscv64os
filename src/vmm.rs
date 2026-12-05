@@ -1,7 +1,6 @@
 use crate::HHDM;
 use crate::pmm;
 use bitflags::bitflags;
-use core::sync::atomic::Ordering;
 use riscv::register::{satp, satp::Mode};
 
 // RISCV64 uses 64 bits Page Table Entry which are formatted like this:
@@ -144,10 +143,10 @@ pub fn init_vmm() -> &'static mut PageTable {
 
 #[inline]
 pub fn phys_to_virt(phys_addr: u64) -> u64 {
-    phys_addr + HHDM.load(Ordering::Relaxed)
+    phys_addr + unsafe { *HHDM.get_unchecked() } // we are sure that it exists
 }
 
 #[inline]
 pub fn virt_to_phys(virt_addr: u64) -> u64 {
-    virt_addr - HHDM.load(Ordering::Relaxed)
+    virt_addr - unsafe { *HHDM.get_unchecked() } // we are sure that it exists
 }
