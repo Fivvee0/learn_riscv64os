@@ -38,8 +38,8 @@ bitflags! {
         const G = 1 << 5; // Global - should be in cache every time
         const A = 1 << 6; // Accessed - was it read by someone after zerozing it
         const D = 1 << 7; // Dirty - was it modified by someone after zerozing it
-        const RE1 = 1 << 8; // Reserved 1
-        const RE2 = 1 << 9; // Reserved 2
+        const RS1 = 1 << 8; // Reserved for software 1
+        const RS2 = 1 << 9; // Reserved for software 2
     }
 }
 
@@ -117,6 +117,11 @@ impl PageTable {
 
             if !entry.is_valid() {
                 let pt_phys = pmm::alloc_page().expect("OOM (probably)");
+                let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
+
+                unsafe {
+                    (*pt_virt).zero();
+                }
 
                 entry.set(pt_phys >> PAGE_SHIFT, PteFlags::V);
             }
