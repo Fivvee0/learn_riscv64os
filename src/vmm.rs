@@ -92,7 +92,7 @@ impl PageTable {
         );
         assert!(
             virt_addr.is_multiple_of(PAGE_SIZE),
-            "unaligned virtual address"
+            "unaligned virtual address: {virt_addr:#x}"
         );
         let sv = satp::read().mode();
         let levels = match sv {
@@ -139,7 +139,7 @@ impl PageTable {
     pub fn unmap_page(&mut self, virt_addr: u64) {
         assert!(
             virt_addr.is_multiple_of(PAGE_SIZE),
-            "unaligned virtual address"
+            "unaligned virtual address: {virt_addr:#x}"
         );
         let sv = satp::read().mode();
         let levels = match sv {
