@@ -1,4 +1,3 @@
-use crate::MEMMAP_REQUEST;
 use limine::memmap::{MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_USABLE};
 use limine::request::MemmapResponse;
 use spin::Mutex;
@@ -15,8 +14,7 @@ pub fn init_memblock(memmap: &MemmapResponse) {
     }
 }
 
-pub fn reclaim_bootloader() -> u64 {
-    let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
+pub fn reclaim_bootloader(memmap: &MemmapResponse) -> u64 {
     let mut mb = MEMBLOCK.lock();
     let mut total = 0;
 

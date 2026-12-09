@@ -94,11 +94,7 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedElf, &'static str> {
     for i in 0..USER_STACK_PAGES {
         let phys = pmm::alloc_page().ok_or("OOM allocating user stack")?;
         let virt = USER_STACK_TOP - (i + 1) * PAGE_SIZE;
-        user_pt.map_page(
-            phys,
-            virt,
-            PteFlags::V | PteFlags::U | PteFlags::R | PteFlags::W | PteFlags::A | PteFlags::D,
-        );
+        user_pt.map_page(phys, virt, PteFlags::U | PteFlags::R);
     }
 
     Ok(LoadedElf {

@@ -200,7 +200,8 @@ extern "C" fn kmain_stage2() -> ! {
     let devices = dev::parse_dtb(dtb_ptr);
 
     // claim memory
-    let reclaimed = mem::reclaim_bootloader();
+    let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
+    let reclaimed = mem::reclaim_bootloader(memmap);
     log::trace!(
         "reclaimed {} MiB from bootloader",
         reclaimed / (1024 * 1024)
