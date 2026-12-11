@@ -88,6 +88,7 @@ use alloc::boxed::Box;
 use rtc::Rtc;
 use spin::Once;
 use uart::Uart;
+use core::sync::atomic::Ordering;
 
 use crate::vmm::{PAGE_SIZE, KERNEL_STACK_PAGES};
 
@@ -125,8 +126,6 @@ extern "C" fn kmain() -> ! {
         .response()
         .expect("modules request failed")
         .modules();
-
-    use core::sync::atomic::{Ordering};
 
     // check for smp
     let smp = SMP_REQUEST.response().expect("smp request failed");
