@@ -44,7 +44,7 @@ pub fn load_elf(bytes: &[u8]) -> Result<LoadedElf, &'static str> {
             return Err("ELF segment overlaps kernel address space");
         }
 
-        let mut flags = PteFlags::V | PteFlags::U;
+        let mut flags = PteFlags::U;
         if ph.p_flags & PF_R != 0 {
             flags |= PteFlags::R;
         }

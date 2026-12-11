@@ -310,19 +310,19 @@ pub fn map_kernel(root_pt: &mut PageTable, phys_base: u64, virt_base: u64) {
     map_range(
         &raw const __text_start,
         &raw const __text_end,
-        PteFlags::V | PteFlags::R | PteFlags::X | PteFlags::G,
+        PteFlags::R | PteFlags::X | PteFlags::G,
     );
     // .rodata -> R
     map_range(
         &raw const __rodata_start,
         &raw const __rodata_end,
-        PteFlags::V | PteFlags::R | PteFlags::G,
+        PteFlags::R | PteFlags::G,
     );
     // .data + .bss -> R | W
     map_range(
         &raw const __data_start,
         &raw const __data_end,
-        PteFlags::V | PteFlags::R | PteFlags::W | PteFlags::G,
+        PteFlags::R | PteFlags::W | PteFlags::G,
     );
 }
 
