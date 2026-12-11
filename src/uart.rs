@@ -7,6 +7,7 @@ use spin::Once;
 use uart_16550::{Config, Uart16550, backend::MmioBackend, spec::registers::IER};
 use vmm::PageTable;
 
+static KOUT_LOCK: Mutex<()> = Mutex::new(());
 static UART: Mutex<Option<Uart16550<MmioBackend>>> = Mutex::new(None);
 
 pub static IRQ_UART: Once<u32> = Once::new();
@@ -53,7 +54,7 @@ use sbi_rt::console_write_byte;
 pub struct Kout;
 
 impl Write for Kout {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
         for &b in s.as_bytes() {
             console_write_byte(b);
         }
@@ -68,8 +69,11 @@ pub fn _print(args: fmt::Arguments) {
     });
 }
 
-pub fn _kprint(args: core::fmt::Arguments) {
-    let _ = Kout.write_fmt(args);
+pub fn _kprint(args: fmt::Arguments) {
+    riscv::interrupt::supervisor::free(|| {
+        let _guard = KOUT_LOCK.lock();
+        let _ = Kout.write_fmt(args);
+    });
 }
 
 #[macro_export]

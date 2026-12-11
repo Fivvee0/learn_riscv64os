@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use limine::mp::MpInfo;
 use limine::request::{MpRespData, Response};
+use log::*;
 
 pub static READY_CORES: AtomicUsize = AtomicUsize::new(0);
 
@@ -8,13 +9,15 @@ pub fn init_smp(smp: &Response<MpRespData>) {
     let bsp_hartid = smp.bsp_hartid;
     let cpus = smp.cpus();
 
-    for cpu in cpus {
+    for (logical_id, cpu) in cpus.iter().enumerate() {
         if cpu.hartid == bsp_hartid {
             READY_CORES.fetch_add(1, Ordering::Release);
+            trace!("MASTER - {} core alive", logical_id);
+
             continue;
         }
 
-        cpu.bootstrap(ap_main, 0);
+        cpu.bootstrap(ap_main, logical_id as u64);
     }
 
     while READY_CORES.load(Ordering::Acquire) < cpus.len() {
@@ -22,8 +25,11 @@ pub fn init_smp(smp: &Response<MpRespData>) {
     }
 }
 
-unsafe extern "C" fn ap_main(_cpu: &MpInfo) -> ! {
+unsafe extern "C" fn ap_main(cpu: &MpInfo) -> ! {
+    let logical_id = cpu.extra_argument();
+
     READY_CORES.fetch_add(1, Ordering::Release);
+    trace!("{} core alive", logical_id);
 
     // peak smt utilization
     loop {
