@@ -46,30 +46,27 @@ bitflags! {
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy)]
 pub struct PageTableEntry(pub u64);
+// [ RESERVED (54-63) ] [ PPN (44(10-53)) ][ FLAGS (10(0-9)) ]
 
 impl PageTableEntry {
     pub fn flags(&self) -> Option<PteFlags> {
-        // [ RESERVED (10) ] [ PPN (44) ][ FLAGS (10) ]
-        // [ 0000000000 ][ 0000000000000000000000000000 ][ 1111111111 ]
-        // & ----
-        // [ 0000000000 ][ 0000000000000000000000000000 ][ FLAGS ]
         PteFlags::from_bits(self.0.get_bits(0..=9))
     }
+
     pub fn is_valid(&self) -> bool {
-        // [ RESERVED (10) ] [ PPN (44) ][ FLAGS (10) ]
-        // [ 0000000000 ][ 0000000000000000000000000000 ][ 000000000_1 ]
-        // & ----
-        // [ 0000000000 ][ 0000000000000000000000000000 ][ 000000000_VALID_FLAG ]
         self.0.get_bit(0)
     }
+
     pub fn set(&mut self, ppn: u64, flags: PteFlags) {
         self.0 = 0;
         self.0.set_bits(0..=9, flags.bits());
         self.0.set_bits(10..=53, ppn);
     }
+
     pub fn ppn(&self) -> u64 {
         self.0.get_bits(10..=53)
     }
+
     pub fn is_leaf(&self) -> bool {
         self.0.get_bit(1) || self.0.get_bit(2) || self.0.get_bit(3)
     }
@@ -94,6 +91,7 @@ impl PageTable {
             virt_addr.is_multiple_of(PAGE_SIZE),
             "unaligned virtual address: {virt_addr:#x}"
         );
+
         let sv = satp::read().mode();
         let levels = match sv {
             Mode::Sv39 => 3,
@@ -188,7 +186,7 @@ impl PageTable {
     }
 
     pub fn map_mmio(&mut self, phys_base: u64, size: u64) -> u64 {
-        let start = phys_base & !(PAGE_SIZE - 1);
+        let start = *phys_base.clone().set_bits(0..12, 0);
         let end = (phys_base + size).next_multiple_of(PAGE_SIZE);
 
         for phys in (start..end).step_by(PAGE_SIZE as usize) {
@@ -263,12 +261,14 @@ pub fn init_vmm() -> &'static mut PageTable {
     // Modes:
     // 0 - no paging, 8 - Sv39 paging, 9 - Sv48 paging, 10 - Sv57 paging
     // ASID - Address Space Identifier - not important for now
+
     //let satp = satp::read();
 
     // Physical address layout after (satp.ppn() << 12):
     // ____8____|________44________|____12____
     //   Zero   | Physical Page Nr |  Offset (0)
     // Add hhdm offset to access the root page (first) table via virtual memory
+
     //let root_phys = (satp.ppn() << PAGE_SHIFT) as u64;
     //let root_virt = phys_to_virt(root_phys) as usize;
     //unsafe { &mut *(root_virt as *mut PageTable) }

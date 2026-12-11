@@ -8,13 +8,8 @@ pub struct Rtc(u64);
 
 impl Rtc {
     pub fn init(root_pt: &mut PageTable, rtc_device: DeviceInfo) -> Self {
-        let rtc_phys = rtc_device.base;
-        let rtc_virt = vmm::phys_to_virt(rtc_phys);
-        root_pt.map_page(
-            rtc_phys,
-            rtc_virt,
-            vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-        );
+        let rtc_virt = vmm::phys_to_virt(rtc_device.base);
+        root_pt.map_mmio(rtc_device.base, rtc_device.size);
         Self(rtc_virt)
     }
 

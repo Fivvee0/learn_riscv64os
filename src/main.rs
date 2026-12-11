@@ -3,13 +3,29 @@
 
 use limine::request::{
     BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, ExecutableCmdlineRequest,
-    FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest,
+    FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest, StackSizeRequest, PagingModeRequest, EntryPointRequest, MpRequest
 };
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
+use limine::paging::PagingMode;
 
 #[used]
 #[unsafe(link_section = ".requests_start_marker")]
 pub static _START_MARKER: RequestsStartMarker = RequestsStartMarker::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static STACKSIZE_REQUEST: StackSizeRequest = StackSizeRequest::new(KERNEL_STACK_PAGES * PAGE_SIZE);
+
+#[unsafe(link_section = ".requests")]
+pub static ENTRY_POINT_REQUEST: EntryPointRequest = EntryPointRequest::new(kmain);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static SMP_REQUEST: MpRequest = MpRequest::new(0);
+
+#[used]
+#[unsafe(link_section = ".requests")]
+pub static PAGING_REQUEST: PagingModeRequest = PagingModeRequest::new(PagingMode::RISCV_SV48, PagingMode::RISCV_SV57, PagingMode::RISCV_SV39);
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -66,11 +82,14 @@ mod pmm;
 mod rtc;
 mod trap;
 mod vmm;
+mod smp;
 
 use alloc::boxed::Box;
 use rtc::Rtc;
 use spin::Once;
 use uart::Uart;
+
+use crate::vmm::{PAGE_SIZE, KERNEL_STACK_PAGES};
 
 pub static HHDM: Once<u64> = Once::new();
 
@@ -106,6 +125,13 @@ extern "C" fn kmain() -> ! {
         .response()
         .expect("modules request failed")
         .modules();
+
+    use core::sync::atomic::{Ordering};
+
+    // check for smp
+    let smp = SMP_REQUEST.response().expect("smp request failed");
+    smp::init_smp(smp);
+    log::info!("Smp Cores: {}", smp::READY_CORES.load(Ordering::Acquire));
 
     // check for bootloader info
     let boot_info = BOOTLOADER_INFO_REQUEST
@@ -164,23 +190,23 @@ extern "C" fn kmain() -> ! {
     kprintln!("opensbi test print");
 
     // test vmm
-    let page = pmm::alloc_page().expect("OOM (probably)");
-    let virt_addr = 0xd44a_000;
-    root_pt.map_page(
-        page,
-        virt_addr,
-        vmm::PteFlags::V | vmm::PteFlags::R | vmm::PteFlags::W,
-    );
-    let ptr = virt_addr as *mut u64;
-    unsafe {
-        ptr.write_volatile(0xC0DE);
-        ptr.add(1).write_volatile(0x1234);
-        let val1 = ptr.read_volatile();
-        let val2 = ptr.add(1).read_volatile();
-        log::debug!("0x00: {val1:#X}, 0x08: {val2:#X}");
-    }
-    root_pt.unmap_page(virt_addr);
-    pmm::free_page(page);
+    //let page = pmm::alloc_page().expect("OOM (probably)");
+    //let virt_addr = 0xd44a_000;
+    //root_pt.map_page(
+    //    page,
+    //    virt_addr,
+    //    vmm::PteFlags::R | vmm::PteFlags::W,
+    //);
+    //let ptr = virt_addr as *mut u64;
+    //unsafe {
+    //    ptr.write_volatile(0xC0DE);
+    //    ptr.add(1).write_volatile(0x1234);
+    //    let val1 = ptr.read_volatile();
+    //    let val2 = ptr.add(1).read_volatile();
+    //    log::debug!("0x00: {val1:#X}, 0x08: {val2:#X}");
+    //}
+    //root_pt.unmap_page(virt_addr);
+    //pmm::free_page(page);
 
     let new_stack_top = vmm::alloc_kernel_stack(root_pt);
     *vmm::KERNEL_PT.lock() = Some(root_pt);
@@ -224,10 +250,10 @@ extern "C" fn kmain_stage2() -> ! {
     // init rtc
     let rtc_dev = Rtc::init(root_pt, devices.rtc);
 
+    drop(pt_guard);
+
     // test rtc
     rtc_dev.get_time();
-
-    drop(pt_guard);
 
     // test heap
     let x = Box::new(0b10101010);
@@ -241,8 +267,6 @@ extern "C" fn kmain_stage2() -> ! {
     }
 
     fs::ls();
-
-    panic!("goodbye!");
 
     loop {
         riscv::asm::wfi();
