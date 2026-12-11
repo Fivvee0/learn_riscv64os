@@ -27,8 +27,6 @@ unsafe extern "C" fn ap_main(_cpu: &MpInfo) -> ! {
 
     // peak smt utilization
     loop {
-        unsafe {
-            core::arch::asm!("wfi");
-        }
+        riscv::asm::wfi();
     }
 }
