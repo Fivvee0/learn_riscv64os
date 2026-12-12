@@ -127,18 +127,13 @@ extern "C" fn kmain() -> ! {
         .expect("modules request failed")
         .modules();
 
-    // check for smp
-    let smp = SMP_REQUEST.response().expect("smp request failed");
-    smp::init_smp(smp);
-    log::info!("Smp Cores: {}", smp::READY_CORES.load(Ordering::Acquire));
-
     // check for bootloader info
     let boot_info = BOOTLOADER_INFO_REQUEST
         .response()
         .expect("bootloader info request failed");
     let boot_name = boot_info.name();
     let boot_version = boot_info.version();
-    log::info!("bootloader name: {boot_name}, {boot_version}");
+    log::info!("bootloader: {boot_name}, {boot_version}");
 
     // check for framebuffer
     //let fb = FB_REQUEST
@@ -219,6 +214,11 @@ extern "C" fn kmain_stage2() -> ! {
     // get back root_pt
     let mut pt_guard = vmm::KERNEL_PT.lock();
     let root_pt = pt_guard.as_deref_mut().expect("root_pt doesn't exist");
+
+    // check for smp
+    let smp = SMP_REQUEST.response().expect("smp request failed");
+    smp::init_smp(smp);
+    log::info!("Smp Cores: {}", smp::READY_CORES.load(Ordering::Acquire));
 
     // init dtb
     let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;

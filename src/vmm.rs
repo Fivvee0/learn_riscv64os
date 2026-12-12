@@ -91,6 +91,7 @@ impl PageTable {
             virt_addr.is_multiple_of(PAGE_SIZE),
             "unaligned virtual address: {virt_addr:#x}"
         );
+        assert!(!flags.contains(PteFlags::X | PteFlags::W), "W^X violation virtual address: {virt_addr:#x}");
 
         let sv = satp::read().mode();
         let levels = match sv {
@@ -373,7 +374,7 @@ pub fn alloc_kernel_stack(root_pt: &mut PageTable) -> u64 {
         root_pt.map_page(
             phys,
             virt,
-            PteFlags::V | PteFlags::R | PteFlags::W | PteFlags::G,
+            PteFlags::R | PteFlags::W | PteFlags::G,
         );
     }
 
