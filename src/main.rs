@@ -193,7 +193,7 @@ extern "C" fn kmain() -> ! {
     vmm::map_kernel(root_pt, krnl_addr_phys, krnl_addr_virt);
     vmm::map_hhdm(root_pt, memmap);
     let old_satp = riscv::register::satp::read().bits();
-    vmm::activate(root_pt);
+    vmm::activate(root_pt, vmm::KERNEL_ASID);
     let new_satp = riscv::register::satp::read().bits();
     log::trace!("satp: {old_satp:#x} -> {new_satp:#x}");
 

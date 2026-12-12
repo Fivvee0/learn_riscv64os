@@ -54,7 +54,7 @@ pub fn run_user_process(elf: LoadedElf) -> i32 {
         sstatus::set_sum();
     }
 
-    vmm::activate(elf.root_pt);
+    vmm::activate(elf.root_pt, vmm::USER_ASID);
 
     let mut ctx = UserContext::default();
     ctx.sepc = elf.entry as usize;
@@ -116,7 +116,7 @@ pub fn run_user_process(elf: LoadedElf) -> i32 {
 
     {
         let kernel_pt = vmm::KERNEL_PT.lock();
-        vmm::activate(kernel_pt.as_ref().expect("KERNEL_PT missing"));
+        vmm::activate(kernel_pt.as_ref().expect("KERNEL_PT missing"), vmm::KERNEL_ASID);
     }
 
     let freed = elf.root_pt.free_user();

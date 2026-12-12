@@ -386,13 +386,16 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
     }
 }
 
-pub fn activate(root_pt: &PageTable) {
+pub const KERNEL_ASID: usize = 0;
+pub const USER_ASID: usize = 1;
+
+pub fn activate(root_pt: &PageTable, asid: usize) {
     let root_virt = root_pt as *const PageTable as u64;
     let root_phys = virt_to_phys(root_virt);
     let current_mode = satp::read().mode();
 
     unsafe {
-        satp::set(current_mode, 0, (root_phys >> PAGE_SHIFT) as usize);
+        satp::set(current_mode, asid, (root_phys >> PAGE_SHIFT) as usize);
         riscv::asm::sfence_vma_all();
     }
 }
@@ -411,7 +414,6 @@ pub fn alloc_kernel_stack(root_pt: &mut PageTable) -> u64 {
         root_pt.map_page(phys, virt, PteFlags::R | PteFlags::W | PteFlags::G);
     }
 
-    riscv::asm::sfence_vma_all();
     KERNEL_STACK_TOP
 }
 
