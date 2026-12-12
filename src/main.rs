@@ -87,13 +87,13 @@ mod plic;
 mod pmm;
 mod rtc;
 mod smp;
+mod timer;
 mod trap;
 mod vmm;
-mod timer;
 
 use alloc::boxed::Box;
-use riscv::register::satp::{self, Mode};
 use core::sync::atomic::Ordering;
+use riscv::register::satp::{self, Mode};
 use rtc::Rtc;
 use spin::Once;
 use uart::Uart;
@@ -111,9 +111,7 @@ extern "C" fn kmain() -> ! {
     logger::init(log::LevelFilter::Trace);
 
     // trap init
-    unsafe {
-        trapframe::init();
-    }
+    trap::init();
 
     // load hhdm offset
     HHDM.call_once(|| HHDM_REQUEST.response().expect("hhdm request failed").offset);
@@ -281,11 +279,11 @@ extern "C" fn kmain_stage2() -> ! {
     println!("value of x: {x}");
     println!("hello!");
 
-    //if let Some(hello_bin) = fs::read_file("./hello") {
-    //    let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
-    //    let exit_code = trap::run_user_process(loaded);
-    //    log::info!("hello exited with code: {exit_code}");
-    //}
+    if let Some(hello_bin) = fs::read_file("./hello") {
+        let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
+        let exit_code = trap::run_user_process(loaded);
+        log::info!("hello exited with code: {exit_code}");
+    }
 
     fs::ls();
 

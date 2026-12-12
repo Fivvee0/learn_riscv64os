@@ -2,13 +2,13 @@ use crate::HHDM;
 use crate::pmm;
 use bit_field::BitField;
 use bitflags::bitflags;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use limine::memmap::{
     MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_EXECUTABLE_AND_MODULES, MEMMAP_FRAMEBUFFER, MEMMAP_USABLE,
 };
 use limine::request::MemmapResponse;
 use riscv::register::satp;
 use spin::Mutex;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 // RISCV64 uses 64 bits Page Table Entry which are formatted like this:
 // ____10____|____44___|____10____
@@ -210,10 +210,7 @@ impl PageTable {
         let leaf = &mut current_table.entries[vpn[0] as usize];
         let ppn = leaf.ppn();
 
-        leaf.set(
-            ppn,
-            new_flags | PteFlags::V | PteFlags::A | PteFlags::D,
-        );
+        leaf.set(ppn, new_flags | PteFlags::V | PteFlags::A | PteFlags::D);
 
         riscv::asm::sfence_vma(0, virt_addr as usize);
     }

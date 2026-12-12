@@ -89,6 +89,6 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
         plic,
         plic_ndev,
         rtc,
-        timebase_freq
+        timebase_freq,
     }
 }

@@ -3,9 +3,9 @@ use crate::vmm::PageTable;
 use ax_riscv_plic::{PLICRegs, Plic};
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
+use core::sync::atomic::Ordering;
 use riscv::{interrupt, register};
 use spin::Mutex;
-use core::sync::atomic::Ordering;
 
 static PLIC: Mutex<Option<Plic>> = Mutex::new(None);
 
