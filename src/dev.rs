@@ -15,6 +15,7 @@ pub struct PlatformDevices {
     pub plic: DeviceInfo,
     pub plic_ndev: u32,
     pub rtc: DeviceInfo,
+    pub timebase_freq: u64,
 }
 
 pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
@@ -77,10 +78,17 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
         })
         .expect("rtc not found");
 
+    let timebase_freq = fdt
+        .find_node("/cpus")
+        .and_then(|cpus| cpus.property("timebase-frequency"))
+        .and_then(|prop| prop.as_usize())
+        .expect("timebase-freq not found") as u64;
+
     PlatformDevices {
         uart,
         plic,
         plic_ndev,
         rtc,
+        timebase_freq
     }
 }

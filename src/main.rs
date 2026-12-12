@@ -89,6 +89,7 @@ mod rtc;
 mod smp;
 mod trap;
 mod vmm;
+mod timer;
 
 use alloc::boxed::Box;
 use riscv::register::satp::{self, Mode};
@@ -263,6 +264,10 @@ extern "C" fn kmain_stage2() -> ! {
     logger::switch_to_uart();
     log::info!("switched logger to uart");
 
+    // init timer
+    timer::init(devices.timebase_freq);
+    log::info!("timer initialized");
+
     // init rtc
     let rtc_dev = Rtc::init(root_pt, devices.rtc);
 
@@ -276,11 +281,11 @@ extern "C" fn kmain_stage2() -> ! {
     println!("value of x: {x}");
     println!("hello!");
 
-    if let Some(hello_bin) = fs::read_file("./hello") {
-        let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
-        let exit_code = trap::run_user_process(loaded);
-        log::info!("hello exited with code: {exit_code}");
-    }
+    //if let Some(hello_bin) = fs::read_file("./hello") {
+    //    let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
+    //    let exit_code = trap::run_user_process(loaded);
+    //    log::info!("hello exited with code: {exit_code}");
+    //}
 
     fs::ls();
 

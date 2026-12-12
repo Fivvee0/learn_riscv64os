@@ -23,6 +23,10 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
         },
         Trap::Interrupt(code) => match Interrupt::from_number(code) {
             Ok(Interrupt::SupervisorExternal) => handle_external_interrupt(),
+            Ok(Interrupt::SupervisorTimer) => {
+                    crate::timer::set_next_trigger();
+                    print!(".");
+                }
             _ => panic!(
                 "trap interrupt: {:?} (code={}), stval={:#x}, sepc={:#x}",
                 Interrupt::from_number(code),

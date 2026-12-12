@@ -5,10 +5,15 @@ use core::num::NonZeroU32;
 use core::ptr::NonNull;
 use riscv::{interrupt, register};
 use spin::Mutex;
-
-const S_MODE_CONTEXT: usize = 1;
+use core::sync::atomic::Ordering;
 
 static PLIC: Mutex<Option<Plic>> = Mutex::new(None);
+
+#[inline]
+pub fn s_mode_context() -> usize {
+    let hartid = crate::smp::MASTER_HARTID.load(Ordering::Acquire);
+    2 * hartid + 1
+}
 
 pub fn init(root_pt: &mut PageTable, plic_device: DeviceInfo, ndev: u32) {
     let virt_addr = root_pt.map_mmio(plic_device.base, plic_device.size) as *mut PLICRegs;
@@ -18,11 +23,11 @@ pub fn init(root_pt: &mut PageTable, plic_device: DeviceInfo, ndev: u32) {
     for irq in 1..=ndev {
         if let Some(source) = NonZeroU32::new(irq) {
             plic.set_priority(source, 0);
-            plic.disable(source, S_MODE_CONTEXT);
+            plic.disable(source, s_mode_context());
         }
     }
 
-    plic.set_threshold(S_MODE_CONTEXT, 0);
+    plic.set_threshold(s_mode_context(), 0);
 
     *PLIC.lock() = Some(plic);
 
@@ -35,18 +40,18 @@ pub fn init(root_pt: &mut PageTable, plic_device: DeviceInfo, ndev: u32) {
 pub fn enable_irq(irq: u32) {
     if let (Some(plic), Some(source)) = (PLIC.lock().as_mut(), NonZeroU32::new(irq)) {
         plic.set_priority(source, 1);
-        plic.enable(source, S_MODE_CONTEXT);
+        plic.enable(source, s_mode_context());
     }
 }
 
 pub fn claim() -> Option<NonZeroU32> {
     PLIC.lock()
         .as_mut()
-        .and_then(|plic| plic.claim(S_MODE_CONTEXT))
+        .and_then(|plic| plic.claim(s_mode_context()))
 }
 
 pub fn complete(source: NonZeroU32) {
     if let Some(plic) = PLIC.lock().as_mut() {
-        plic.complete(S_MODE_CONTEXT, source);
+        plic.complete(s_mode_context(), source);
     }
 }

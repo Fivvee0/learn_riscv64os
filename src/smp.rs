@@ -4,6 +4,7 @@ use limine::request::{MpRespData, Response};
 use log::*;
 
 pub static READY_CORES: AtomicUsize = AtomicUsize::new(0);
+pub static MASTER_HARTID: AtomicUsize = AtomicUsize::new(0);
 
 pub fn init_smp(smp: &Response<MpRespData>) {
     let bsp_hartid = smp.bsp_hartid;
@@ -13,6 +14,7 @@ pub fn init_smp(smp: &Response<MpRespData>) {
         if cpu.hartid == bsp_hartid {
             READY_CORES.fetch_add(1, Ordering::Release);
             trace!("MASTER - {} core alive", logical_id);
+            MASTER_HARTID.store(bsp_hartid as usize, Ordering::Release);
 
             continue;
         }
