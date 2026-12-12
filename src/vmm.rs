@@ -6,8 +6,9 @@ use limine::memmap::{
     MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_EXECUTABLE_AND_MODULES, MEMMAP_FRAMEBUFFER, MEMMAP_USABLE,
 };
 use limine::request::MemmapResponse;
-use riscv::register::{satp, satp::Mode};
+use riscv::register::satp;
 use spin::Mutex;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 // RISCV64 uses 64 bits Page Table Entry which are formatted like this:
 // ____10____|____44___|____10____
@@ -26,6 +27,19 @@ pub static KERNEL_PT: Mutex<Option<&'static mut PageTable>> = Mutex::new(None);
 
 pub const PAGE_SHIFT: u64 = 12;
 pub const PAGE_SIZE: u64 = 4096;
+
+pub static PAGING_LEVELS: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn extract_vpn(virt_addr: u64) -> [usize; 5] {
+    [
+        ((virt_addr >> 12) & 0x1FF) as usize,
+        ((virt_addr >> 21) & 0x1FF) as usize,
+        ((virt_addr >> 30) & 0x1FF) as usize,
+        ((virt_addr >> 39) & 0x1FF) as usize,
+        ((virt_addr >> 48) & 0x1FF) as usize,
+    ]
+}
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,23 +105,17 @@ impl PageTable {
             virt_addr.is_multiple_of(PAGE_SIZE),
             "unaligned virtual address: {virt_addr:#x}"
         );
-        assert!(!flags.contains(PteFlags::X | PteFlags::W), "W^X violation virtual address: {virt_addr:#x}");
+        assert!(
+            !flags.contains(PteFlags::X | PteFlags::W),
+            "W^X violation virtual address: {virt_addr:#x}"
+        );
+        assert!(
+            !(flags.contains(PteFlags::W) && !flags.contains(PteFlags::R)),
+            "W&!R violation virtual address: {virt_addr:#x}"
+        );
 
-        let sv = satp::read().mode();
-        let levels = match sv {
-            Mode::Sv39 => 3,
-            Mode::Sv48 => 4,
-            Mode::Sv57 => 5,
-            _ => panic!("unsupported paging type"),
-        };
-
-        let vpn = [
-            virt_addr.get_bits(12..=20),
-            virt_addr.get_bits(21..=29),
-            virt_addr.get_bits(30..=38),
-            virt_addr.get_bits(39..=47),
-            virt_addr.get_bits(48..=56),
-        ];
+        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let vpn = extract_vpn(virt_addr);
 
         let mut current_table = self;
 
@@ -145,21 +153,9 @@ impl PageTable {
             virt_addr.is_multiple_of(PAGE_SIZE),
             "unaligned virtual address: {virt_addr:#x}"
         );
-        let sv = satp::read().mode();
-        let levels = match sv {
-            Mode::Sv39 => 3,
-            Mode::Sv48 => 4,
-            Mode::Sv57 => 5,
-            _ => panic!("unsupported paging type"),
-        };
 
-        let vpn = [
-            virt_addr.get_bits(12..=20),
-            virt_addr.get_bits(21..=29),
-            virt_addr.get_bits(30..=38),
-            virt_addr.get_bits(39..=47),
-            virt_addr.get_bits(48..=56),
-        ];
+        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let vpn = extract_vpn(virt_addr);
 
         let mut current_table = self;
 
@@ -186,6 +182,42 @@ impl PageTable {
         riscv::asm::sfence_vma(0, virt_addr as usize);
     }
 
+    pub fn protect_page(&mut self, virt_addr: u64, new_flags: PteFlags) {
+        assert!(
+            virt_addr.is_multiple_of(PAGE_SIZE),
+            "unaligned virtual address: {virt_addr:#x}"
+        );
+        assert!(
+            !new_flags.contains(PteFlags::X | PteFlags::W),
+            "W^X violation virtual address: {virt_addr:#x}"
+        );
+
+        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let vpn = extract_vpn(virt_addr);
+
+        let mut current_table = self;
+
+        for level in (1..levels).rev() {
+            let entry = &mut current_table.entries[vpn[level] as usize];
+
+            assert!(entry.is_valid(), "can't change flags of unmapped page");
+
+            let pt_phys = entry.ppn() << PAGE_SHIFT;
+            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
+            current_table = unsafe { &mut *pt_virt };
+        }
+
+        let leaf = &mut current_table.entries[vpn[0] as usize];
+        let ppn = leaf.ppn();
+
+        leaf.set(
+            ppn,
+            new_flags | PteFlags::V | PteFlags::A | PteFlags::D,
+        );
+
+        riscv::asm::sfence_vma(0, virt_addr as usize);
+    }
+
     pub fn map_mmio(&mut self, phys_base: u64, size: u64) -> u64 {
         let start = *phys_base.clone().set_bits(0..12, 0);
         let end = (phys_base + size).next_multiple_of(PAGE_SIZE);
@@ -201,14 +233,25 @@ impl PageTable {
         phys_to_virt(phys_base)
     }
 
+    pub fn map_range(
+        &mut self,
+        start: *const u8,
+        end: *const u8,
+        phys_base: u64,
+        virt_base: u64,
+        flags: PteFlags,
+    ) {
+        let start_v = start as u64;
+        let end_v = end as u64;
+
+        for virt in (start_v..end_v).step_by(4096) {
+            let phys = phys_base + (virt - virt_base);
+            self.map_page(phys, virt, flags);
+        }
+    }
+
     pub fn free_user(&mut self) -> usize {
-        let sv = satp::read().mode();
-        let levels = match sv {
-            Mode::Sv39 => 3,
-            Mode::Sv48 => 4,
-            Mode::Sv57 => 5,
-            _ => panic!("unsupported paging type"),
-        };
+        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
 
         let mut freed_pages = 0;
 
@@ -297,32 +340,28 @@ unsafe extern "C" {
 }
 
 pub fn map_kernel(root_pt: &mut PageTable, phys_base: u64, virt_base: u64) {
-    let mut map_range = |start: *const u8, end: *const u8, flags: PteFlags| {
-        let start_v = start as u64;
-        let end_v = end as u64;
-
-        for virt in (start_v..end_v).step_by(4096) {
-            let phys = phys_base + (virt - virt_base);
-            root_pt.map_page(phys, virt, flags);
-        }
-    };
-
     // .text -> R | X
-    map_range(
+    root_pt.map_range(
         &raw const __text_start,
         &raw const __text_end,
+        phys_base,
+        virt_base,
         PteFlags::R | PteFlags::X | PteFlags::G,
     );
     // .rodata -> R
-    map_range(
+    root_pt.map_range(
         &raw const __rodata_start,
         &raw const __rodata_end,
+        phys_base,
+        virt_base,
         PteFlags::R | PteFlags::G,
     );
     // .data + .bss -> R | W
-    map_range(
+    root_pt.map_range(
         &raw const __data_start,
         &raw const __data_end,
+        phys_base,
+        virt_base,
         PteFlags::R | PteFlags::W | PteFlags::G,
     );
 }
@@ -339,11 +378,7 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
 
                 for phys in (start..end).step_by(4096) {
                     let virt = phys_to_virt(phys);
-                    root_pt.map_page(
-                        phys,
-                        virt,
-                        PteFlags::V | PteFlags::R | PteFlags::W | PteFlags::G,
-                    );
+                    root_pt.map_page(phys, virt, PteFlags::R | PteFlags::W | PteFlags::G);
                 }
             }
             _ => {}
@@ -363,19 +398,17 @@ pub fn activate(root_pt: &PageTable) {
 }
 
 pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
-pub const KERNEL_STACK_PAGES: u64 = 16; // 16*PAGE_SIZE = 64 KiB
+pub const KERNEL_STACK_PAGES: u64 = 16;
+pub const KERNEL_STACK_SIZE: u64 = KERNEL_STACK_PAGES * PAGE_SIZE; // 16*PAGE_SIZE = 64 KiB
 
 pub fn alloc_kernel_stack(root_pt: &mut PageTable) -> u64 {
     // Page below (KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) * PAGE_SIZE)
     // isn't mapped as it is a guard page
-    for i in 0..KERNEL_STACK_PAGES {
+    let stack_bottom = KERNEL_STACK_TOP - KERNEL_STACK_SIZE;
+
+    for virt in (stack_bottom..KERNEL_STACK_TOP).step_by(PAGE_SIZE as usize) {
         let phys = pmm::alloc_page().expect("OOM allocating kernel stack");
-        let virt = KERNEL_STACK_TOP - (i + 1) * PAGE_SIZE;
-        root_pt.map_page(
-            phys,
-            virt,
-            PteFlags::R | PteFlags::W | PteFlags::G,
-        );
+        root_pt.map_page(phys, virt, PteFlags::R | PteFlags::W | PteFlags::G);
     }
 
     riscv::asm::sfence_vma_all();

@@ -1,12 +1,13 @@
 #![no_std]
 #![no_main]
 
+use limine::paging::PagingMode;
 use limine::request::{
-    BootloaderInfoRequest, DtbRequest, ExecutableAddressRequest, ExecutableCmdlineRequest,
-    FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest, StackSizeRequest, PagingModeRequest, EntryPointRequest, MpRequest
+    BootloaderInfoRequest, DtbRequest, EntryPointRequest, ExecutableAddressRequest,
+    ExecutableCmdlineRequest, FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest,
+    MpRequest, PagingModeRequest, StackSizeRequest,
 };
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
-use limine::paging::PagingMode;
 
 #[used]
 #[unsafe(link_section = ".requests_start_marker")]
@@ -14,7 +15,8 @@ pub static _START_MARKER: RequestsStartMarker = RequestsStartMarker::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
-pub static STACKSIZE_REQUEST: StackSizeRequest = StackSizeRequest::new(KERNEL_STACK_PAGES * PAGE_SIZE);
+pub static STACKSIZE_REQUEST: StackSizeRequest =
+    StackSizeRequest::new(KERNEL_STACK_PAGES * PAGE_SIZE);
 
 #[unsafe(link_section = ".requests")]
 pub static ENTRY_POINT_REQUEST: EntryPointRequest = EntryPointRequest::new(kmain);
@@ -25,7 +27,11 @@ pub static SMP_REQUEST: MpRequest = MpRequest::new(0);
 
 #[used]
 #[unsafe(link_section = ".requests")]
-pub static PAGING_REQUEST: PagingModeRequest = PagingModeRequest::new(PagingMode::RISCV_SV48, PagingMode::RISCV_SV57, PagingMode::RISCV_SV39);
+pub static PAGING_REQUEST: PagingModeRequest = PagingModeRequest::new(
+    PagingMode::RISCV_SV48,
+    PagingMode::RISCV_SV57,
+    PagingMode::RISCV_SV39,
+);
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -80,17 +86,18 @@ mod panic;
 mod plic;
 mod pmm;
 mod rtc;
+mod smp;
 mod trap;
 mod vmm;
-mod smp;
 
 use alloc::boxed::Box;
+use riscv::register::satp::{self, Mode};
+use core::sync::atomic::Ordering;
 use rtc::Rtc;
 use spin::Once;
 use uart::Uart;
-use core::sync::atomic::Ordering;
 
-use crate::vmm::{PAGE_SIZE, KERNEL_STACK_PAGES};
+use crate::vmm::{KERNEL_STACK_PAGES, PAGE_SIZE};
 
 pub static HHDM: Once<u64> = Once::new();
 
@@ -148,6 +155,16 @@ extern "C" fn kmain() -> ! {
     let krnl_addr_virt = krnl.virtual_base;
     let krnl_addr_phys = krnl.physical_base;
     log::trace!("kernel physical addr: {krnl_addr_phys:#X}, virtual addr: {krnl_addr_virt:#X}");
+
+    // set paging type
+    let mode = satp::read().mode();
+    let levels = match mode {
+        Mode::Sv39 => 3,
+        Mode::Sv48 => 4,
+        Mode::Sv57 => 5,
+        _ => panic!("unsupported paging mode"),
+    };
+    vmm::PAGING_LEVELS.store(levels, Ordering::Relaxed);
 
     // init heap
     let claimed = allocator::init_heap();
