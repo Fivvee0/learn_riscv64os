@@ -1,8 +1,7 @@
 use crate::elf::LoadedElf;
-use crate::plic;
+use crate::irq;
 use crate::syscall;
 use crate::timer;
-use crate::uart;
 use crate::vmm;
 use alloc::vec;
 use core::arch::naked_asm;
@@ -246,7 +245,7 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
             }
         },
         Trap::Interrupt(code) => match Interrupt::from_number(code) {
-            Ok(Interrupt::SupervisorExternal) => handle_external_interrupt(),
+            Ok(Interrupt::SupervisorExternal) => irq::handle_external_interrupt(),
             Ok(Interrupt::SupervisorTimer) => timer::timer_handler(),
             _ => panic!(
                 "trap interrupt: {:?} (code={}), stval={:#x}, sepc={:#x}",
@@ -303,19 +302,4 @@ pub fn run_user_process(elf: LoadedElf) -> i32 {
     let freed = elf.root_pt.free_user();
     log::debug!("Freed {freed} pages ({} KiB) from user process", freed * 4);
     unsafe { LAST_EXIT_CODE }
-}
-
-fn handle_external_interrupt() {
-    while let Some(irq) = plic::claim() {
-        if Some(&irq.get()) == uart::IRQ_UART.get() {
-            while let Some(byte) = uart::Uart::read_byte() {
-                match byte {
-                    b'\r' | b'\n' => println!(),
-                    0x7f | 0x08 => print!("\x08 \x08"),
-                    c => print!("{}", c as char),
-                }
-            }
-        }
-        plic::complete(irq);
-    }
 }

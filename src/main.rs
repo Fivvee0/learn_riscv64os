@@ -80,6 +80,7 @@ mod allocator;
 mod dev;
 mod elf;
 mod fs;
+mod irq;
 mod logger;
 mod mem;
 mod panic;
