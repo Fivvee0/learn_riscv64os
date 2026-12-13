@@ -14,7 +14,7 @@ pub struct PlatformDevices {
     pub uart: DeviceInfo,
     pub plic: DeviceInfo,
     pub plic_ndev: u32,
-    pub rtc: DeviceInfo,
+    pub rtc: Option<DeviceInfo>,
     pub timebase_freq: u64,
 }
 
@@ -62,21 +62,18 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
         .and_then(|p| p.as_usize())
         .expect("plic riscv,ndev not found") as u32;
 
-    let rtc = fdt
-        .find_compatible(&["google,goldfish-rtc"])
-        .map(|dev| {
-            let reg = dev.reg().unwrap().next().unwrap();
-            let irq = dev
-                .interrupts()
-                .and_then(|mut it| it.next())
-                .map(|i| i as u32);
-            DeviceInfo {
-                base: reg.starting_address as u64,
-                size: reg.size.expect("can't read size of goldfish_rtc") as u64,
-                irq,
-            }
-        })
-        .expect("rtc not found");
+    let rtc = fdt.find_compatible(&["google,goldfish-rtc"]).map(|dev| {
+        let reg = dev.reg().unwrap().next().unwrap();
+        let irq = dev
+            .interrupts()
+            .and_then(|mut it| it.next())
+            .map(|i| i as u32);
+        DeviceInfo {
+            base: reg.starting_address as u64,
+            size: reg.size.expect("can't read size of goldfish_rtc") as u64,
+            irq,
+        }
+    });
 
     let timebase_freq = fdt
         .find_node("/cpus")

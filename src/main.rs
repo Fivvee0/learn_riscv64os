@@ -166,6 +166,7 @@ extern "C" fn kmain() -> ! {
     let claimed = allocator::init_heap();
     log::trace!("heap size {}MiB", claimed / (1024 * 1024));
 
+    // init frambuffer
     if let Some(framebuffer) = FB_REQUEST
         .response()
         .and_then(|resp| resp.framebuffers().iter().next())
@@ -192,7 +193,7 @@ extern "C" fn kmain() -> ! {
     // init vmm
     let root_pt = vmm::init_vmm();
 
-    // own
+    // own paging setup
     vmm::map_kernel(root_pt, krnl_addr_phys, krnl_addr_virt);
     vmm::map_hhdm(root_pt, memmap);
     let old_satp = riscv::register::satp::read().bits();
@@ -219,6 +220,7 @@ extern "C" fn kmain() -> ! {
     //root_pt.unmap_page(virt_addr);
     //pmm::free_page(page);
 
+    // swotch into new stack and jump into stage2
     let new_stack_top = vmm::alloc_kernel_stack(root_pt);
     *vmm::KERNEL_PT.lock() = Some(root_pt);
 
@@ -267,13 +269,13 @@ extern "C" fn kmain_stage2() -> ! {
     timer::init(devices.timebase_freq);
     log::info!("timer initialized");
 
-    // init rtc
-    let rtc_dev = Rtc::init(root_pt, devices.rtc);
+    // init and test rtc
+    if let Some(rtc_info) = devices.rtc {
+        let rtc_dev = Rtc::init(root_pt, rtc_info);
+        rtc_dev.get_time();
+    }
 
     drop(pt_guard);
-
-    // test rtc
-    rtc_dev.get_time();
 
     // test heap
     let x = Box::new(0b10101010);

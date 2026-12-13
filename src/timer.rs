@@ -24,6 +24,7 @@ pub fn init(timebase_freq: u64) {
 pub fn timer_handler() {
     set_next_trigger();
     TIMER.fetch_add(1, Ordering::Relaxed);
+    // auto shutdown after 5s
     if TIMER.load(Ordering::Relaxed) == 5 {
         system_reset(Shutdown, NoReason);
     }

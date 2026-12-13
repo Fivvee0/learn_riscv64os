@@ -72,6 +72,7 @@ pub fn _print(args: fmt::Arguments) {
 }
 
 pub fn _kprint(args: fmt::Arguments) {
+    // turn off interrupts to don't get random slop from smp on sbi print
     riscv::interrupt::supervisor::free(|| {
         let _guard = KOUT_LOCK.lock();
         let _ = Kout.write_fmt(args);
