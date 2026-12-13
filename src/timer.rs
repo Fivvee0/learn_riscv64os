@@ -1,7 +1,9 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use riscv::register::{sie, time};
+use sbi_rt::{NoReason, Shutdown, system_reset};
 
 static TIMEBASE_FREQ: AtomicU64 = AtomicU64::new(10_000_000);
+pub static TIMER: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 pub fn set_next_trigger() {
@@ -17,4 +19,13 @@ pub fn init(timebase_freq: u64) {
     unsafe {
         sie::set_stimer();
     }
+}
+
+pub fn timer_handler() {
+    set_next_trigger();
+    TIMER.fetch_add(1, Ordering::Relaxed);
+    if TIMER.load(Ordering::Relaxed) == 5 {
+        system_reset(Shutdown, NoReason);
+    }
+    print!(".");
 }

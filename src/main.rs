@@ -87,6 +87,7 @@ mod plic;
 mod pmm;
 mod rtc;
 mod smp;
+mod syscall;
 mod timer;
 mod trap;
 mod vmm;
