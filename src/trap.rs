@@ -4,6 +4,7 @@ use crate::syscall;
 use crate::timer;
 use crate::vmm;
 use alloc::vec;
+use bit_field::BitField;
 use core::arch::naked_asm;
 use core::mem::size_of;
 use riscv::interrupt::supervisor::{Exception, Interrupt};
@@ -237,6 +238,12 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
     match scause.cause() {
         Trap::Exception(code) => match Exception::from_number(code) {
             Ok(Exception::UserEnvCall) if from_user => syscall::syscall_handler(tf),
+            Ok(Exception::Breakpoint) if !from_user => {
+                let _ = sbi_rt::set_timer(u64::MAX);
+
+                let instr = unsafe { *(tf.sepc as *const u16) };
+                tf.sepc += if instr.get_bits(0..2) == 0b11 { 4 } else { 2 };
+            }
             err => {
                 panic!(
                     "trap exception(unhandled): (from_user={}): {:?} (code={}), stval={:#x}, sepc={:#x}",

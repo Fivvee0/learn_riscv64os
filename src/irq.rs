@@ -8,7 +8,14 @@ pub fn handle_external_interrupt() {
                 match byte {
                     b'\r' | b'\n' => println!(),
                     0x7f | 0x08 => print!("\x08 \x08"),
-                    c => print!("{}", c as char),
+                    c => {
+                        print!("{}", c as char);
+                        if c as char == 'b' {
+                            unsafe {
+                                riscv::asm::ebreak();
+                            }
+                        }
+                    }
                 }
             }
         }

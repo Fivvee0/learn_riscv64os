@@ -79,6 +79,7 @@ mod uart;
 mod allocator;
 mod dev;
 mod elf;
+mod fb;
 mod fs;
 mod irq;
 mod logger;
@@ -143,12 +144,6 @@ extern "C" fn kmain() -> ! {
     let boot_version = boot_info.version();
     log::info!("bootloader: {boot_name}, {boot_version}");
 
-    // check for framebuffer
-    //let fb = FB_REQUEST
-    //    .response()
-    //    .expect("framebuffer request failed")
-    //    .framebuffers();
-
     // kernel address
     let krnl = EXEC_ADDR_REQUEST
         .response()
@@ -170,6 +165,13 @@ extern "C" fn kmain() -> ! {
     // init heap
     let claimed = allocator::init_heap();
     log::trace!("heap size {}MiB", claimed / (1024 * 1024));
+
+    if let Some(framebuffer) = FB_REQUEST
+        .response()
+        .and_then(|resp| resp.framebuffers().iter().next())
+    {
+        fb::init(framebuffer);
+    }
 
     // check for initrd
     for module_file in modules {
@@ -197,9 +199,6 @@ extern "C" fn kmain() -> ! {
     vmm::activate(root_pt, vmm::KERNEL_ASID);
     let new_satp = riscv::register::satp::read().bits();
     log::trace!("satp: {old_satp:#x} -> {new_satp:#x}");
-
-    // test opensbi print
-    kprintln!("opensbi test print");
 
     // test vmm
     //let page = pmm::alloc_page().expect("OOM (probably)");

@@ -36,7 +36,8 @@ command = "${QEMU}"
 args = [
     "-M", "${QEMU_MACHINE}",
     "-m", "${QEMU_MEMORY}",
-    "-nographic",
+    "-device", "ramfb",
+    "-serial", "mon:stdio",
     "-smp", "4",
     "-drive", "if=pflash,unit=0,format=raw,file=${OVMF_CODE},readonly=on",
     "-drive", "file=fat:rw:${ISO_ROOT},format=raw",

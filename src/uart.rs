@@ -1,4 +1,5 @@
 use crate::dev::DeviceInfo;
+use crate::fb;
 use crate::vmm;
 use core::fmt::{self, Write};
 use core::ptr::NonNull;
@@ -66,6 +67,7 @@ pub fn _print(args: fmt::Arguments) {
     // turn off interrupts to don't get uart blocked
     riscv::interrupt::supervisor::free(|| {
         Uart.write_fmt(args).unwrap();
+        fb::fb_print(args);
     });
 }
 
@@ -73,6 +75,7 @@ pub fn _kprint(args: fmt::Arguments) {
     riscv::interrupt::supervisor::free(|| {
         let _guard = KOUT_LOCK.lock();
         let _ = Kout.write_fmt(args);
+        fb::fb_print(args);
     });
 }
 
