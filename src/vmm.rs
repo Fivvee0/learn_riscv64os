@@ -31,6 +31,16 @@ pub const PAGE_SIZE: u64 = 4096;
 pub static PAGING_LEVELS: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
+pub const fn phys_to_ppn(phys_addr: u64) -> u64 {
+    phys_addr >> PAGE_SHIFT
+}
+
+#[inline]
+pub const fn ppn_to_phys(ppn: u64) -> u64 {
+    ppn << PAGE_SHIFT
+}
+
+#[inline]
 fn extract_vpn(virt_addr: u64) -> [usize; 5] {
     [
         ((virt_addr >> 12) & 0x1FF) as usize,
@@ -130,10 +140,10 @@ impl PageTable {
                     (*pt_virt).zero();
                 }
 
-                entry.set(pt_phys >> PAGE_SHIFT, PteFlags::V);
+                entry.set(phys_to_ppn(pt_phys), PteFlags::V);
             }
 
-            let pt_phys = entry.ppn() << PAGE_SHIFT;
+            let pt_phys = ppn_to_phys(entry.ppn());
             let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
             current_table = unsafe { &mut *pt_virt };
         }
@@ -141,7 +151,7 @@ impl PageTable {
         let leaf = &mut current_table.entries[vpn[0] as usize];
 
         leaf.set(
-            phys_addr >> PAGE_SHIFT,
+            phys_to_ppn(phys_addr),
             flags | PteFlags::V | PteFlags::A | PteFlags::D,
         );
 
@@ -166,7 +176,7 @@ impl PageTable {
                 return;
             }
 
-            let pt_phys = entry.ppn() << PAGE_SHIFT;
+            let pt_phys = ppn_to_phys(entry.ppn());
             let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
             current_table = unsafe { &mut *pt_virt };
         }
@@ -202,7 +212,7 @@ impl PageTable {
 
             assert!(entry.is_valid(), "can't change flags of unmapped page");
 
-            let pt_phys = entry.ppn() << PAGE_SHIFT;
+            let pt_phys = ppn_to_phys(entry.ppn());
             let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
             current_table = unsafe { &mut *pt_virt };
         }
@@ -251,7 +261,7 @@ impl PageTable {
         for i in 0..256 {
             let entry = &self.entries[i];
             if entry.is_valid() {
-                let child_phys = entry.ppn() << PAGE_SHIFT;
+                let child_phys = ppn_to_phys(entry.ppn());
                 if entry.is_leaf() {
                     pmm::free_page(child_phys);
                     freed_pages += 1;
@@ -277,7 +287,7 @@ impl PageTable {
                 continue;
             }
 
-            let target_phys = entry.ppn() << PAGE_SHIFT;
+            let target_phys = ppn_to_phys(entry.ppn());
             if entry.is_leaf() || level == 0 {
                 pmm::free_page(target_phys);
                 freed += 1;
@@ -388,7 +398,7 @@ pub fn activate(root_pt: &PageTable, asid: usize) {
     let current_mode = satp::read().mode();
 
     unsafe {
-        satp::set(current_mode, asid, (root_phys >> PAGE_SHIFT) as usize);
+        satp::set(current_mode, asid, (phys_to_ppn(root_phys)) as usize);
         riscv::asm::sfence_vma_all();
     }
 }
