@@ -88,6 +88,7 @@ mod panic;
 mod plic;
 mod pmm;
 mod rtc;
+mod sched;
 mod smp;
 mod syscall;
 mod timer;
@@ -236,6 +237,7 @@ extern "C" fn kmain_stage2() -> ! {
 
     // check for smp
     let smp = SMP_REQUEST.response().expect("smp request failed");
+    sched::init(smp.cpus().len());
     smp::init_smp(smp);
     log::info!("Smp Cores: {}", smp::READY_CORES.load(Ordering::Acquire));
 
@@ -282,15 +284,20 @@ extern "C" fn kmain_stage2() -> ! {
     println!("value of x: {x}");
     println!("hello!");
 
+    // enable scheduler
+    smp::SCHEDULER_READY.store(true, Ordering::Release);
+
     if let Some(hello_bin) = fs::read_file("./hello") {
-        let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
-        let exit_code = trap::run_user_process(loaded);
-        log::info!("hello exited with code: {exit_code}");
+        for _ in 0..4 {
+            let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
+            sched::spawn_user(loaded);
+        }
     }
 
     fs::ls();
 
     loop {
+        sched::yield_now();
         riscv::asm::wfi();
     }
 }

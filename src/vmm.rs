@@ -390,7 +390,6 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
 }
 
 pub const KERNEL_ASID: usize = 0;
-pub const USER_ASID: usize = 1;
 
 pub fn activate(root_pt: &PageTable, asid: usize) {
     let root_virt = root_pt as *const PageTable as u64;

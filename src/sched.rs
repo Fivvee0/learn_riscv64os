@@ -1,0 +1,265 @@
+use crate::trap::switch_context;
+use crate::{trap, vmm};
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::vec;
+use alloc::vec::Vec;
+use bit_field::BitField;
+use core::arch::asm;
+use core::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
+use riscv::register::satp::{self, Satp};
+use spin::{Mutex, Once};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadState {
+    Ready,
+    Running,
+    Dead,
+}
+
+pub struct Thread {
+    pub id: u16,
+    pub user_pt: Option<&'static mut vmm::PageTable>,
+    pub state: ThreadState,
+    pub context: trap::KernelContext,
+    pub stack: Box<[u8]>,
+    pub satp: Satp,
+    pub entry: extern "C" fn(),
+}
+
+pub struct CpuLocalContext {
+    pub hartid: usize,
+    pub current_thread: AtomicPtr<Thread>,
+    pub idle_thread: Box<Thread>,
+    pub dead_thread: AtomicPtr<Thread>,
+}
+
+unsafe impl Sync for CpuLocalContext {}
+
+static CPU_LOCAL: Once<Vec<Box<CpuLocalContext>>> = Once::new();
+pub static SCHEDULER: Mutex<VecDeque<Box<Thread>>> = Mutex::new(VecDeque::new());
+
+impl Thread {
+    fn new(entry: extern "C" fn(), id: u16) -> Box<Thread> {
+        let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice();
+        let mut stack_top = stack.as_ptr() as usize + stack.len();
+
+        stack_top.set_bits(0..4, 0);
+        Box::new(Self {
+            id,
+            state: ThreadState::Ready,
+            context: trap::KernelContext {
+                ra: thread_entry_trampoline as *const () as usize,
+                sp: stack_top,
+                s: [0; 12],
+            },
+            stack,
+            entry,
+            satp: riscv::register::satp::read(),
+            user_pt: None,
+        })
+    }
+}
+
+extern "C" fn idle_loop() {
+    loop {
+        riscv::asm::wfi();
+    }
+}
+
+pub fn init(cpu_count: usize) {
+    CPU_LOCAL.call_once(|| {
+        let mut list = Vec::with_capacity(cpu_count);
+        for hartid in 0..cpu_count {
+            let mut idle = Thread::new(idle_loop, 0);
+            idle.state = ThreadState::Running;
+            let idle_ptr = &mut *idle as *mut Thread;
+
+            list.push(Box::new(CpuLocalContext {
+                hartid,
+                current_thread: AtomicPtr::new(idle_ptr),
+                idle_thread: idle,
+                dead_thread: AtomicPtr::new(core::ptr::null_mut()),
+            }));
+        }
+        list
+    });
+}
+
+static NEXT_TID: AtomicU16 = AtomicU16::new(1); // zero is kernel
+
+pub fn spawn(entry: extern "C" fn()) {
+    let id = NEXT_TID.fetch_add(1, Ordering::Relaxed);
+    let thread = Thread::new(entry, id);
+    riscv::interrupt::supervisor::free(|| {
+        let mut sched = SCHEDULER.lock();
+        sched.push_back(thread);
+    })
+}
+
+pub fn init_cpu_local(hartid: usize) {
+    let locals = CPU_LOCAL.get().expect("CPU_LOCAL not initialized");
+
+    let cpu_local = locals
+        .iter()
+        .find(|c| c.hartid == hartid)
+        .expect("CpuLocalContext for hartid not found");
+
+    let addr = &**cpu_local as *const CpuLocalContext as usize;
+    unsafe {
+        asm!("mv tp, {}", in(reg) addr);
+    }
+}
+
+pub fn current_cpu() -> &'static CpuLocalContext {
+    let addr: *const CpuLocalContext;
+    unsafe {
+        asm!("mv {}, tp", out(reg) addr);
+        &*(addr as *const CpuLocalContext)
+    }
+}
+
+pub fn schedule() {
+    let mut sched = SCHEDULER.lock();
+    let cpu = current_cpu();
+    let prev_dead = cpu
+        .dead_thread
+        .swap(core::ptr::null_mut(), Ordering::Relaxed);
+    if !prev_dead.is_null() {
+        unsafe {
+            let mut dead_box = Box::from_raw(prev_dead);
+            if let Some(pt) = dead_box.user_pt.take() {
+                let freed = pt.free_user();
+                log::debug!("process {} exited, freed {} pages", dead_box.id, freed);
+            }
+        }
+    }
+    let old_thread = cpu.current_thread.load(Ordering::Relaxed);
+    let idle_thread = &*cpu.idle_thread as *const Thread as *mut Thread;
+    let next_thread: *mut Thread = match sched.pop_front() {
+        Some(next) => Box::into_raw(next),
+        None => {
+            if old_thread == idle_thread {
+                return;
+            }
+            idle_thread
+        }
+    };
+    if old_thread != idle_thread {
+        unsafe {
+            if (*old_thread).state == ThreadState::Running {
+                (*old_thread).state = ThreadState::Ready;
+                sched.push_back(Box::from_raw(old_thread));
+            } else if (*old_thread).state == ThreadState::Dead {
+                cpu.dead_thread.store(old_thread, Ordering::Relaxed);
+            }
+        }
+    }
+    unsafe {
+        (*next_thread).state = ThreadState::Running;
+    }
+    cpu.current_thread.store(next_thread, Ordering::Relaxed);
+    let next_satp = unsafe { (*next_thread).satp };
+    if next_satp != satp::read() {
+        unsafe {
+            satp::write(next_satp);
+        }
+    }
+    unsafe {
+        switch_context(&mut (*old_thread).context, &(*next_thread).context);
+    }
+    drop(sched);
+}
+
+pub fn yield_now() {
+    unsafe {
+        riscv::interrupt::supervisor::enable();
+    }
+    riscv::interrupt::supervisor::free(|| schedule());
+}
+
+extern "C" fn thread_entry_trampoline() -> ! {
+    unsafe {
+        SCHEDULER.force_unlock();
+        riscv::interrupt::supervisor::enable();
+    }
+    let thread = current_cpu().current_thread.load(Ordering::Relaxed);
+    unsafe {
+        ((*thread).entry)();
+        (*thread).state = ThreadState::Dead;
+    }
+
+    riscv::interrupt::supervisor::free(|| schedule());
+    loop {
+        riscv::asm::wfi();
+    }
+}
+
+pub fn spawn_user(elf: crate::elf::LoadedElf) {
+    let id = NEXT_TID.fetch_add(1, Ordering::Relaxed);
+    let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice();
+    let mut stack_top = stack.as_ptr() as usize + stack.len();
+    stack_top.set_bits(0..4, 0);
+
+    let tf_addr = stack_top - 280;
+    let tf = unsafe { &mut *(tf_addr as *mut trap::TrapFrame) };
+    *tf = trap::TrapFrame::default();
+    tf.sepc = elf.entry as usize;
+    tf.regs[2] = elf.user_stack_top as usize;
+
+    let mut st = riscv::register::sstatus::read();
+    st.set_spp(riscv::register::sstatus::SPP::User);
+    st.set_spie(true);
+    st.set_sum(true);
+    tf.sstatus = st.bits();
+
+    let root_virt = elf.root_pt as *const vmm::PageTable as u64;
+    let root_phys = vmm::virt_to_phys(root_virt);
+    let ppn = vmm::phys_to_ppn(root_phys) as usize;
+
+    let mut user_satp = Satp::from_bits(0);
+    user_satp.set_mode(satp::read().mode());
+    user_satp.set_asid(id as usize);
+    user_satp.set_ppn(ppn);
+
+    let thread = Box::new(Thread {
+        id,
+        state: ThreadState::Ready,
+        context: trap::KernelContext {
+            ra: user_entry_trampoline as *const () as usize,
+            sp: tf_addr,
+            s: [0; 12],
+        },
+        stack,
+        satp: user_satp,
+        user_pt: Some(elf.root_pt),
+        entry: idle_loop,
+    });
+
+    riscv::interrupt::supervisor::free(|| {
+        SCHEDULER.lock().push_back(thread);
+    });
+}
+
+extern "C" fn user_entry_trampoline() -> ! {
+    unsafe extern "C" {
+        fn trap_exit() -> !;
+    }
+    unsafe {
+        SCHEDULER.force_unlock();
+        trap_exit();
+    }
+}
+
+pub fn exit_current(code: i32) -> ! {
+    let cpu = current_cpu();
+    let thread = cpu.current_thread.load(Ordering::Relaxed);
+    unsafe {
+        log::info!("user process {} exited with code {}", (*thread).id, code);
+        (*thread).state = ThreadState::Dead;
+    }
+    yield_now();
+    loop {
+        riscv::asm::wfi();
+    }
+}

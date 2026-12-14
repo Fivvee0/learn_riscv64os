@@ -1,4 +1,5 @@
-use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::timer;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use limine::mp::MpInfo;
 use limine::request::{MpRespData, Response};
 use log::*;
@@ -6,9 +7,13 @@ use log::*;
 pub static READY_CORES: AtomicUsize = AtomicUsize::new(0);
 pub static MASTER_HARTID: AtomicUsize = AtomicUsize::new(0);
 
+pub static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
+
 pub fn init_smp(smp: &Response<MpRespData>) {
     let bsp_hartid = smp.bsp_hartid;
     let cpus = smp.cpus();
+
+    crate::sched::init_cpu_local(bsp_hartid as usize);
 
     for (logical_id, cpu) in cpus.iter().enumerate() {
         if cpu.hartid == bsp_hartid {
@@ -27,14 +32,29 @@ pub fn init_smp(smp: &Response<MpRespData>) {
     }
 }
 
-unsafe extern "C" fn ap_main(cpu: &MpInfo) -> ! {
+extern "C" fn ap_main(cpu: &MpInfo) -> ! {
     let logical_id = cpu.extra_argument();
 
     READY_CORES.fetch_add(1, Ordering::Release);
     trace!("{} core alive", logical_id);
 
-    // peak smt utilization
+    while !SCHEDULER_READY.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+
+    crate::sched::init_cpu_local(cpu.hartid as usize);
+    let idle_sp = crate::sched::current_cpu().idle_thread.context.sp as u64;
+    unsafe {
+        crate::vmm::switch_stack_and_jump(idle_sp, ap_idle_entry);
+    }
+}
+
+extern "C" fn ap_idle_entry() -> ! {
+    timer::init_hart();
+
+    // actually smp utilization
     loop {
+        crate::sched::yield_now();
         riscv::asm::wfi();
     }
 }

@@ -1,18 +1,14 @@
-use crate::elf::LoadedElf;
 use crate::irq;
 use crate::syscall;
 use crate::timer;
-use crate::vmm;
-use alloc::vec;
 use bit_field::BitField;
 use core::arch::naked_asm;
-use core::mem::size_of;
 use riscv::interrupt::supervisor::{Exception, Interrupt};
 use riscv::register::scause::Trap;
 use riscv::register::sstatus::SPP;
 use riscv::register::stvec::{Stvec, TrapMode};
 use riscv::register::{scause, sstatus, stval, stvec};
-use riscv::{ExceptionNumber, InterruptNumber, interrupt};
+use riscv::{ExceptionNumber, InterruptNumber};
 
 // t - temporary
 // s - saved
@@ -65,13 +61,6 @@ pub struct KernelContext {
     pub sp: usize,
     pub s: [usize; 12],
 }
-
-pub static mut KERNEL_RETURN_CTX: KernelContext = KernelContext {
-    ra: 0,
-    sp: 0,
-    s: [0; 12],
-};
-pub static mut LAST_EXIT_CODE: i32 = 0;
 
 pub fn init() {
     unsafe {
@@ -129,14 +118,17 @@ pub unsafe extern "C" fn trap_entry() -> ! {
         // - from U-Mode: sp <- kernel_sp, sscratch <- user_sp
         // - from S-Mode: sscratch -> 0, sp -> 0
         "csrrw sp, sscratch, sp",
-        "bnez sp, 1f",
+        "bnez sp, .Lfrom_user",
         // getting back from S-Mode: restore kernel_sp.
         // don't zeroize sscratch! sscratch has stack pointer
         "csrr sp, sscratch",
-        "1:",
+        "addi sp, sp , -272",
+        "j .Lsave_regs",
         // 272 bytes (34 * 8) on kernel stack for TrapFrame
-        "addi sp, sp, -272",
+        ".Lfrom_user:",
+        "addi sp, sp, -280",
         // save register x1..x31 (except x2/sp)
+        ".Lsave_regs:",
         "sd x1,  1*8(sp)",
         "sd x3,  3*8(sp)",
         "sd x4,  4*8(sp)",
@@ -177,11 +169,14 @@ pub unsafe extern "C" fn trap_entry() -> ! {
         "csrr t1, sepc",
         "sd t1, 33*8(sp)",
         // jump into trap_handler(tf: &mut TrapFrame)
+        "andi t0, t0, 0x100",
+        "bnez t0, .Lskip_restore_tp",
+        "ld tp, 34*8(sp)",
+        ".Lskip_restore_tp:",
         "mv a0, sp",
         "call trap_handler",
         ".globl trap_exit",
         "trap_exit:",
-        // restore saved sstatus and sepc
         "ld t0, 32*8(sp)",
         "csrw sstatus, t0",
         "ld t1, 33*8(sp)",
@@ -189,10 +184,11 @@ pub unsafe extern "C" fn trap_entry() -> ! {
         // if SPP (bit 8 = 0x100) == 0 (return to U-Mode),
         // save kernel stack (sp + 272) on sscratch for next interrupt!
         "andi t0, t0, 0x100",
-        "bnez t0, 2f",
-        "addi t0, sp, 272",
+        "bnez t0, .Lskip_save_tp",
+        "sd tp, 34*8(sp)",
+        "addi t0, sp, 280",
         "csrw sscratch, t0",
-        "2:",
+        ".Lskip_save_tp:",
         // restore x1..x31
         "ld x1,  1*8(sp)",
         "ld x3,  3*8(sp)",
@@ -263,50 +259,4 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
             ),
         },
     }
-}
-
-pub fn run_user_process(elf: LoadedElf) -> i32 {
-    let mut user_kstack = vec![0u8; vmm::KERNEL_STACK_SIZE as usize];
-    let kstack_top = user_kstack.as_mut_ptr() as usize + vmm::KERNEL_STACK_SIZE as usize;
-
-    let tf_addr = kstack_top - size_of::<TrapFrame>();
-    let tf = unsafe { &mut *(tf_addr as *mut TrapFrame) };
-    *tf = TrapFrame::default();
-    tf.sepc = elf.entry as usize;
-    tf.regs[2] = elf.user_stack_top as usize; // x2(sp) = user stack pointer
-
-    let mut st = sstatus::read();
-    st.set_spp(SPP::User); // SPP = 0 (U-Mode)
-    st.set_spie(true); // SPIE = 1 (U-Mode IRQ)
-    st.set_sum(true); // SUM = 1 (S-Mode can read U-Mode memory)
-    tf.sstatus = st.bits();
-
-    unsafe extern "C" {
-        fn trap_exit() -> !;
-    }
-    let mut user_kctx = KernelContext::default();
-    user_kctx.sp = tf_addr;
-    user_kctx.ra = trap_exit as *const () as usize;
-
-    vmm::activate(elf.root_pt, vmm::USER_ASID);
-
-    unsafe {
-        interrupt::supervisor::disable();
-        switch_context(&raw mut KERNEL_RETURN_CTX, &user_kctx);
-        core::arch::asm!("csrw sscratch, zero");
-        interrupt::supervisor::enable();
-    }
-
-    {
-        let kernel_pt = vmm::KERNEL_PT.lock();
-        vmm::activate(
-            kernel_pt.as_ref().expect("KERNEL_PT missing"),
-            vmm::KERNEL_ASID,
-        );
-    }
-
-    drop(user_kstack);
-    let freed = elf.root_pt.free_user();
-    log::debug!("Freed {freed} pages ({} KiB) from user process", freed * 4);
-    unsafe { LAST_EXIT_CODE }
 }

@@ -14,13 +14,7 @@ pub fn syscall_handler(tf: &mut TrapFrame) {
         // exit
         93 => {
             let code = tf.regs[10] as i32;
-            log::info!("user process exited with code {code}");
-            unsafe {
-                LAST_EXIT_CODE = code;
-                let mut dummy = KernelContext::default();
-                switch_context(&mut dummy, &raw const KERNEL_RETURN_CTX);
-            }
-            unreachable!();
+            crate::sched::exit_current(code);
         }
         _ => {
             log::warn!("unknown syscall {syscall_id} at sepc={:#x}", tf.sepc - 4);
@@ -37,7 +31,7 @@ fn sys_write(fd: usize, buf_ptr: u64, len: usize) -> isize {
     let Some(end_ptr) = buf_ptr.checked_add(len as u64) else {
         return -1;
     };
-    if buf_ptr == 0 || end_ptr >= 0x0000_8000_0000_0000 {
+    if buf_ptr == 0 || end_ptr >= crate::elf::USER_STACK_TOP {
         return -1;
     }
 
