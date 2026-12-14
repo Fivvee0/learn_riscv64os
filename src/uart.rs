@@ -9,8 +9,9 @@ use uart_16550::{Config, Uart16550, backend::MmioBackend, spec::registers::IER};
 use vmm::PageTable;
 
 static KOUT_LOCK: Mutex<()> = Mutex::new(());
-static UART: Mutex<Option<Uart16550<MmioBackend>>> = Mutex::new(None);
+static PRINT_LOCK: Mutex<()> = Mutex::new(());
 
+pub static UART: Mutex<Option<Uart16550<MmioBackend>>> = Mutex::new(None);
 pub static IRQ_UART: Once<u32> = Once::new();
 
 pub struct Uart;
@@ -64,8 +65,9 @@ impl Write for Kout {
 }
 
 pub fn _print(args: fmt::Arguments) {
-    // turn off interrupts to don't get uart blocked
+    // turn off interrupts to don't get uart blocked;
     riscv::interrupt::supervisor::free(|| {
+        let _guard = PRINT_LOCK.lock();
         Uart.write_fmt(args).unwrap();
         fb::fb_print(args);
     });

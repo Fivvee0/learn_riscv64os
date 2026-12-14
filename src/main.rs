@@ -81,6 +81,7 @@ mod dev;
 mod elf;
 mod fb;
 mod fs;
+mod ipi;
 mod irq;
 mod logger;
 mod mem;
@@ -245,16 +246,6 @@ extern "C" fn kmain_stage2() -> ! {
     let dtb_ptr = DTB_REQUEST.response().expect("dtb request failed").dtb_ptr as *const u8;
     let devices = dev::parse_dtb(dtb_ptr);
 
-    // claim memory
-    let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
-    let reclaimed = mem::reclaim_bootloader(memmap);
-    log::trace!(
-        "reclaimed {} MiB from bootloader",
-        reclaimed / (1024 * 1024)
-    );
-    let claimed = allocator::claim_all_free();
-    log::trace!("heap got {} MiB more", claimed / (1024 * 1024));
-
     // init plic
     plic::init(root_pt, devices.plic, devices.plic_ndev);
     // register uart irq
@@ -267,6 +258,10 @@ extern "C" fn kmain_stage2() -> ! {
     logger::switch_to_uart();
     log::info!("switched logger to uart");
 
+    // init ipi
+    ipi::init_hart();
+    log::info!("ipi initialized");
+
     // init timer
     timer::init(devices.timebase_freq);
     log::info!("timer initialized");
@@ -277,6 +272,16 @@ extern "C" fn kmain_stage2() -> ! {
         rtc_dev.get_time();
     }
 
+    // claim memory
+    let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");
+    let reclaimed = mem::reclaim_bootloader(memmap);
+    log::trace!(
+        "reclaimed {} MiB from bootloader",
+        reclaimed / (1024 * 1024)
+    );
+    let claimed = allocator::claim_all_free();
+    log::trace!("heap got {} MiB more", claimed / (1024 * 1024));
+
     drop(pt_guard);
 
     // test heap
@@ -286,18 +291,26 @@ extern "C" fn kmain_stage2() -> ! {
 
     // enable scheduler
     smp::SCHEDULER_READY.store(true, Ordering::Release);
+    unsafe {
+        riscv::interrupt::supervisor::enable();
+    }
+    ipi::send_ipi_all_others(ipi::IpiFlags::TLB_FLUSH);
 
     if let Some(hello_bin) = fs::read_file("./hello") {
-        for _ in 0..4 {
+        for _ in 0..8 {
             let loaded = elf::load_elf(hello_bin).expect("failed to load hello ELF");
             sched::spawn_user(loaded);
         }
     }
 
-    fs::ls();
+    sched::spawn(wrapper_ls);
 
     loop {
         sched::yield_now();
         riscv::asm::wfi();
     }
+}
+
+extern "C" fn wrapper_ls() {
+    fs::ls();
 }

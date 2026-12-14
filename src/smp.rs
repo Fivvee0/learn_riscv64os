@@ -1,4 +1,6 @@
+use crate::ipi;
 use crate::timer;
+use crate::trap;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use limine::mp::MpInfo;
 use limine::request::{MpRespData, Response};
@@ -50,7 +52,20 @@ extern "C" fn ap_main(cpu: &MpInfo) -> ! {
 }
 
 extern "C" fn ap_idle_entry() -> ! {
+    {
+        let kernel_pt = crate::vmm::KERNEL_PT.lock();
+        crate::vmm::activate(
+            kernel_pt.as_ref().expect("KERNEL_PT missing"),
+            crate::vmm::KERNEL_ASID,
+        );
+    }
+    trap::init();
     timer::init_hart();
+    ipi::init_hart();
+
+    unsafe {
+        riscv::interrupt::supervisor::enable();
+    }
 
     // actually smp utilization
     loop {

@@ -10,12 +10,6 @@ pub fn handle_external_interrupt() {
                     0x7f | 0x08 => print!("\x08 \x08"),
                     c => {
                         print!("{}", c as char);
-                        // use b as ebreak to turn off timer
-                        if c as char == 'b' {
-                            unsafe {
-                                riscv::asm::ebreak();
-                            }
-                        }
                     }
                 }
             }

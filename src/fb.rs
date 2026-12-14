@@ -86,9 +86,7 @@ pub fn fb_print(text: fmt::Arguments) {
         return;
     }
 
-    if let Some(mut guard) = FB.try_lock() {
-        if let Some(terminal) = guard.as_mut() {
-            let _ = terminal.write_fmt(text);
-        }
+    if let Some(guard) = FB.lock().as_mut() {
+        let _ = guard.write_fmt(text);
     }
 }

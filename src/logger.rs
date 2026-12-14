@@ -4,6 +4,8 @@ use log::{Level, LevelFilter, Metadata, Record};
 static USE_UART: AtomicBool = AtomicBool::new(false);
 static LOGGER: KernelLogger = KernelLogger;
 
+static LOG_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+
 struct KernelLogger;
 
 impl log::Log for KernelLogger {
@@ -26,11 +28,14 @@ impl log::Log for KernelLogger {
         let reset = "\x1b[0m";
         let target = record.target();
 
-        if USE_UART.load(Ordering::Relaxed) {
-            println!("[{color}{tag}{reset}] {target}: {}", record.args());
-        } else {
-            kprintln!("[{color}{tag}{reset}] {target}: {}", record.args());
-        }
+        riscv::interrupt::supervisor::free(|| {
+            let _guard = LOG_LOCK.lock();
+            if USE_UART.load(Ordering::Relaxed) {
+                println!("[{color}{tag}{reset}] {target}: {}", record.args());
+            } else {
+                kprintln!("[{color}{tag}{reset}] {target}: {}", record.args());
+            }
+        });
     }
 
     fn flush(&self) {}

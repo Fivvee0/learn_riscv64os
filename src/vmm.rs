@@ -230,7 +230,11 @@ impl PageTable {
         let end = (phys_base + size).next_multiple_of(PAGE_SIZE);
 
         for phys in (start..end).step_by(PAGE_SIZE as usize) {
-            self.map_page(phys, phys_to_virt(phys), PteFlags::R | PteFlags::W);
+            self.map_page(
+                phys,
+                phys_to_virt(phys),
+                PteFlags::R | PteFlags::W | PteFlags::G,
+            );
         }
 
         phys_to_virt(phys_base)

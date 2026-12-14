@@ -1,3 +1,4 @@
+use crate::ipi;
 use crate::irq;
 use crate::syscall;
 use crate::timer;
@@ -52,6 +53,8 @@ pub struct TrapFrame {
     pub regs: [usize; 32],
     pub sstatus: usize,
     pub sepc: usize,
+    pub kernel_tp: usize,
+    pub _pad: usize,
 }
 
 #[repr(C)]
@@ -60,6 +63,7 @@ pub struct KernelContext {
     pub ra: usize,
     pub sp: usize,
     pub s: [usize; 12],
+    pub sstatus: usize,
 }
 
 pub fn init() {
@@ -91,6 +95,11 @@ pub unsafe extern "C" fn switch_context(old: *mut KernelContext, new: *const Ker
         "sd s9,  11*8(a0)",
         "sd s10, 12*8(a0)",
         "sd s11, 13*8(a0)",
+        // save/restore sstatus: it holds per-thread SPP/SUM/SIE state
+        "csrr t0, sstatus",
+        "sd t0, 14*8(a0)",
+        "ld t0, 14*8(a1)",
+        "csrw sstatus, t0",
         // restore return address, stack pointer and s0..s11 into stack from old context to new context
         "ld ra,  0*8(a1)",
         "ld sp,  1*8(a1)",
@@ -114,20 +123,24 @@ pub unsafe extern "C" fn switch_context(old: *mut KernelContext, new: *const Ker
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn trap_entry() -> ! {
     naked_asm!(
-        // Change sp <-> sscratch:
-        // - from U-Mode: sp <- kernel_sp, sscratch <- user_sp
-        // - from S-Mode: sscratch -> 0, sp -> 0
+        // Invariants:
+        // - sscratch == 0 while running kernel code (S-mode)
+        // - sscratch == kernel stack top of the current user thread while
+        //   running user code (armed by trap_exit / the user trampoline)
+        //
+        // Swap sp <-> sscratch:
+        // - from U-Mode: sp <- kernel stack, sscratch <- user sp
+        // - from S-Mode: sp <- 0, sscratch <- interrupted kernel sp
         "csrrw sp, sscratch, sp",
         "bnez sp, .Lfrom_user",
-        // getting back from S-Mode: restore kernel_sp.
-        // don't zeroize sscratch! sscratch has stack pointer
-        "csrr sp, sscratch",
-        "addi sp, sp , -272",
+        // from S-Mode: interrupted kernel sp is in sscratch; push the frame
+        // on the current kernel stack (nested traps each get their own frame)
+        "csrrw sp, sscratch, zero",
+        "addi sp, sp, -288",
         "j .Lsave_regs",
-        // 272 bytes (34 * 8) on kernel stack for TrapFrame
         ".Lfrom_user:",
-        "addi sp, sp, -280",
-        // save register x1..x31 (except x2/sp)
+        "addi sp, sp, -288",
+        // save registers x1..x31 (except x2/sp)
         ".Lsave_regs:",
         "sd x1,  1*8(sp)",
         "sd x3,  3*8(sp)",
@@ -159,18 +172,29 @@ pub unsafe extern "C" fn trap_entry() -> ! {
         "sd x29, 29*8(sp)",
         "sd x30, 30*8(sp)",
         "sd x31, 31*8(sp)",
-        // sp <- sscratch
-        // sscratch <- 0
-        "csrrw t0, sscratch, zero",
-        "sd t0, 2*8(sp)",
         // save sstatus and sepc
         "csrr t0, sstatus",
         "sd t0, 32*8(sp)",
         "csrr t1, sepc",
         "sd t1, 33*8(sp)",
-        // jump into trap_handler(tf: &mut TrapFrame)
-        "andi t0, t0, 0x100",
-        "bnez t0, .Lskip_restore_tp",
+        // fill the x2 slot:
+        // - from user: sscratch holds the user sp; then re-zero sscratch so
+        //   the "in kernel" invariant holds while the handler runs
+        // - from kernel: interrupted sp = frame bottom + 288
+        "ld t2, 32*8(sp)",
+        "andi t2, t2, 0x100", // SPP: 1 = interrupted in S-mode
+        "bnez t2, .Lkernel_x2",
+        "csrr t0, sscratch",
+        "sd t0, 2*8(sp)",
+        "csrw sscratch, zero",
+        "j .Ltp",
+        ".Lkernel_x2:",
+        "addi t0, sp, 288",
+        "sd t0, 2*8(sp)",
+        ".Ltp:",
+        // from user the handler clobbered tp: restore the kernel tp stashed
+        // by the previous trap_exit; from kernel tp is intact
+        "bnez t2, .Lskip_restore_tp",
         "ld tp, 34*8(sp)",
         ".Lskip_restore_tp:",
         "mv a0, sp",
@@ -178,17 +202,25 @@ pub unsafe extern "C" fn trap_entry() -> ! {
         ".globl trap_exit",
         "trap_exit:",
         "ld t0, 32*8(sp)",
+        // clear SIE (bit 1): the saved user sstatus may carry SIE=1, and
+        // writing it back would re-enable interrupts while still in S-mode,
+        // letting a nested trap clobber the frame we are about to restore.
+        // sret re-enables interrupts from SPIE, so this is safe. SPP (bit 8)
+        // is left untouched: it decides the sret target mode.
+        "andi t0, t0, ~2",
+        "andi t2, t0, 0x100",
+        "bnez t2, .Lrestore",
+        // returning to user: stash kernel tp for the next trap from user and
+        // arm sscratch with this thread's kernel stack top
+        "sd tp, 34*8(sp)",
+        "addi t0, sp, 288",
+        "csrw sscratch, t0",
+        "ld t0, 32*8(sp)",
+        "andi t0, t0, ~2",
+        ".Lrestore:",
         "csrw sstatus, t0",
         "ld t1, 33*8(sp)",
         "csrw sepc, t1",
-        // if SPP (bit 8 = 0x100) == 0 (return to U-Mode),
-        // save kernel stack (sp + 272) on sscratch for next interrupt!
-        "andi t0, t0, 0x100",
-        "bnez t0, .Lskip_save_tp",
-        "sd tp, 34*8(sp)",
-        "addi t0, sp, 280",
-        "csrw sscratch, t0",
-        ".Lskip_save_tp:",
         // restore x1..x31
         "ld x1,  1*8(sp)",
         "ld x3,  3*8(sp)",
@@ -249,6 +281,7 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
         },
         Trap::Interrupt(code) => match Interrupt::from_number(code) {
             Ok(Interrupt::SupervisorExternal) => irq::handle_external_interrupt(),
+            Ok(Interrupt::SupervisorSoft) => ipi::handle_ipi(),
             Ok(Interrupt::SupervisorTimer) => timer::timer_handler(),
             _ => panic!(
                 "trap interrupt: {:?} (code={}), stval={:#x}, sepc={:#x}",

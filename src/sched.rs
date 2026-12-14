@@ -6,7 +6,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bit_field::BitField;
 use core::arch::asm;
-use core::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, Ordering};
+use riscv::asm::sfence_vma_all;
 use riscv::register::satp::{self, Satp};
 use spin::{Mutex, Once};
 
@@ -31,7 +32,8 @@ pub struct CpuLocalContext {
     pub hartid: usize,
     pub current_thread: AtomicPtr<Thread>,
     pub idle_thread: Box<Thread>,
-    pub dead_thread: AtomicPtr<Thread>,
+    pub prev_thread: AtomicPtr<Thread>,
+    pub ipi_flags: core::sync::atomic::AtomicU32,
 }
 
 unsafe impl Sync for CpuLocalContext {}
@@ -45,6 +47,9 @@ impl Thread {
         let mut stack_top = stack.as_ptr() as usize + stack.len();
 
         stack_top.set_bits(0..4, 0);
+        // fresh kernel context: interrupts off until the trampoline enables them
+        let mut st = riscv::register::sstatus::read();
+        st.set_sie(false);
         Box::new(Self {
             id,
             state: ThreadState::Ready,
@@ -52,6 +57,7 @@ impl Thread {
                 ra: thread_entry_trampoline as *const () as usize,
                 sp: stack_top,
                 s: [0; 12],
+                sstatus: st.bits(),
             },
             stack,
             entry,
@@ -79,7 +85,8 @@ pub fn init(cpu_count: usize) {
                 hartid,
                 current_thread: AtomicPtr::new(idle_ptr),
                 idle_thread: idle,
-                dead_thread: AtomicPtr::new(core::ptr::null_mut()),
+                prev_thread: AtomicPtr::new(core::ptr::null_mut()),
+                ipi_flags: AtomicU32::new(0),
             }));
         }
         list
@@ -94,7 +101,8 @@ pub fn spawn(entry: extern "C" fn()) {
     riscv::interrupt::supervisor::free(|| {
         let mut sched = SCHEDULER.lock();
         sched.push_back(thread);
-    })
+    });
+    crate::ipi::send_ipi_all_others(crate::ipi::IpiFlags::RESCHED);
 }
 
 pub fn init_cpu_local(hartid: usize) {
@@ -120,24 +128,22 @@ pub fn current_cpu() -> &'static CpuLocalContext {
 }
 
 pub fn schedule() {
-    let mut sched = SCHEDULER.lock();
     let cpu = current_cpu();
-    let prev_dead = cpu
-        .dead_thread
-        .swap(core::ptr::null_mut(), Ordering::Relaxed);
-    if !prev_dead.is_null() {
-        unsafe {
-            let mut dead_box = Box::from_raw(prev_dead);
-            if let Some(pt) = dead_box.user_pt.take() {
-                let freed = pt.free_user();
-                log::debug!("process {} exited, freed {} pages", dead_box.id, freed);
-            }
-        }
-    }
     let old_thread = cpu.current_thread.load(Ordering::Relaxed);
     let idle_thread = &*cpu.idle_thread as *const Thread as *mut Thread;
+
+    let mut sched = SCHEDULER.lock();
     let next_thread: *mut Thread = match sched.pop_front() {
-        Some(next) => Box::into_raw(next),
+        Some(mut next) => {
+            if next.state == ThreadState::Running {
+                panic!(
+                    "schedule: thread id{} is already Running (double-schedule)",
+                    next.id
+                );
+            }
+            next.state = ThreadState::Running;
+            Box::into_raw(next)
+        }
         None => {
             if old_thread == idle_thread {
                 return;
@@ -145,42 +151,36 @@ pub fn schedule() {
             idle_thread
         }
     };
-    if old_thread != idle_thread {
-        unsafe {
-            if (*old_thread).state == ThreadState::Running {
-                (*old_thread).state = ThreadState::Ready;
-                sched.push_back(Box::from_raw(old_thread));
-            } else if (*old_thread).state == ThreadState::Dead {
-                cpu.dead_thread.store(old_thread, Ordering::Relaxed);
-            }
-        }
-    }
+    drop(sched);
+
+    cpu.prev_thread.store(old_thread, Ordering::Release);
     unsafe {
         (*next_thread).state = ThreadState::Running;
     }
     cpu.current_thread.store(next_thread, Ordering::Relaxed);
+
     let next_satp = unsafe { (*next_thread).satp };
     if next_satp != satp::read() {
         unsafe {
             satp::write(next_satp);
+            sfence_vma_all();
         }
     }
+
     unsafe {
         switch_context(&mut (*old_thread).context, &(*next_thread).context);
     }
-    drop(sched);
+
+    finish_switch();
 }
 
 pub fn yield_now() {
-    unsafe {
-        riscv::interrupt::supervisor::enable();
-    }
     riscv::interrupt::supervisor::free(|| schedule());
 }
 
 extern "C" fn thread_entry_trampoline() -> ! {
+    finish_switch();
     unsafe {
-        SCHEDULER.force_unlock();
         riscv::interrupt::supervisor::enable();
     }
     let thread = current_cpu().current_thread.load(Ordering::Relaxed);
@@ -201,7 +201,7 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
     let mut stack_top = stack.as_ptr() as usize + stack.len();
     stack_top.set_bits(0..4, 0);
 
-    let tf_addr = stack_top - 280;
+    let tf_addr = stack_top - 288;
     let tf = unsafe { &mut *(tf_addr as *mut trap::TrapFrame) };
     *tf = trap::TrapFrame::default();
     tf.sepc = elf.entry as usize;
@@ -229,6 +229,11 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
             ra: user_entry_trampoline as *const () as usize,
             sp: tf_addr,
             s: [0; 12],
+            sstatus: {
+                let mut st = riscv::register::sstatus::read();
+                st.set_sie(false);
+                st.bits()
+            },
         },
         stack,
         satp: user_satp,
@@ -239,16 +244,20 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
     riscv::interrupt::supervisor::free(|| {
         SCHEDULER.lock().push_back(thread);
     });
+    crate::ipi::send_ipi_all_others(crate::ipi::IpiFlags::RESCHED);
 }
 
+#[unsafe(naked)]
 extern "C" fn user_entry_trampoline() -> ! {
-    unsafe extern "C" {
-        fn trap_exit() -> !;
-    }
-    unsafe {
-        SCHEDULER.force_unlock();
-        trap_exit();
-    }
+    core::arch::naked_asm!(
+        "call {finish}",
+        "j trap_exit",
+        finish = sym finish_switch_for_user,
+    )
+}
+
+extern "C" fn finish_switch_for_user() {
+    finish_switch();
 }
 
 pub fn exit_current(code: i32) -> ! {
@@ -262,4 +271,38 @@ pub fn exit_current(code: i32) -> ! {
     loop {
         riscv::asm::wfi();
     }
+}
+
+pub fn all_cpus() -> &'static [Box<CpuLocalContext>] {
+    CPU_LOCAL.get().expect("CPU_LOCAL not initialized")
+}
+
+pub fn finish_switch() {
+    riscv::interrupt::supervisor::free(|| {
+        let cpu = current_cpu();
+        let prev = cpu
+            .prev_thread
+            .swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if prev.is_null() {
+            return;
+        }
+
+        let idle_ptr = &*cpu.idle_thread as *const Thread as *mut Thread;
+        if prev == idle_ptr {
+            return;
+        }
+
+        unsafe {
+            if (*prev).state == ThreadState::Running {
+                (*prev).state = ThreadState::Ready;
+                SCHEDULER.lock().push_back(Box::from_raw(prev));
+            } else if (*prev).state == ThreadState::Dead {
+                let mut dead_box = Box::from_raw(prev);
+                if let Some(pt) = dead_box.user_pt.take() {
+                    let freed = pt.free_user();
+                    log::debug!("process {} exited, freed {} pages", dead_box.id, freed);
+                }
+            }
+        }
+    });
 }
