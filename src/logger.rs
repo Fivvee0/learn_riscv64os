@@ -1,10 +1,11 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use log::{Level, LevelFilter, Metadata, Record};
+use spin::Mutex;
 
 static USE_UART: AtomicBool = AtomicBool::new(false);
 static LOGGER: KernelLogger = KernelLogger;
 
-static LOG_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 struct KernelLogger;
 

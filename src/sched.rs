@@ -47,7 +47,6 @@ impl Thread {
         let mut stack_top = stack.as_ptr() as usize + stack.len();
 
         stack_top.set_bits(0..4, 0);
-        // fresh kernel context: interrupts off until the trampoline enables them
         let mut st = riscv::register::sstatus::read();
         st.set_sie(false);
         Box::new(Self {

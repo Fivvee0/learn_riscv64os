@@ -44,14 +44,6 @@ pub fn handle_ipi() {
     let raw_flags = current_cpu().ipi_flags.swap(0, Ordering::AcqRel);
     let flags = IpiFlags::from_bits_truncate(raw_flags);
 
-    if flags.contains(IpiFlags::TLB_FLUSH) {
-        riscv::asm::sfence_vma_all();
-    }
-
-    if flags.contains(IpiFlags::RESCHED) {
-        sched::schedule();
-    }
-
     if flags.contains(IpiFlags::PANIC) {
         loop {
             riscv::interrupt::supervisor::disable();
@@ -61,5 +53,13 @@ pub fn handle_ipi() {
             // shouldn't be reached
             riscv::asm::wfi();
         }
+    }
+
+    if flags.contains(IpiFlags::TLB_FLUSH) {
+        riscv::asm::sfence_vma_all();
+    }
+
+    if flags.contains(IpiFlags::RESCHED) {
+        sched::schedule();
     }
 }
