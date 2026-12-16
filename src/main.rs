@@ -157,12 +157,12 @@ extern "C" fn kmain() -> ! {
     // set paging type
     let mode = satp::read().mode();
     let levels = match mode {
-        Mode::Sv39 => 3,
-        Mode::Sv48 => 4,
-        Mode::Sv57 => 5,
+        Mode::Sv39 => vmm::PagingMode::Sv39,
+        Mode::Sv48 => vmm::PagingMode::Sv48,
+        Mode::Sv57 => vmm::PagingMode::Sv57,
         _ => panic!("unsupported paging mode"),
     };
-    vmm::PAGING_LEVELS.store(levels, Ordering::Relaxed);
+    vmm::PAGING_MODE.call_once(|| levels);
 
     // init heap
     let claimed = allocator::init_heap();
@@ -290,7 +290,7 @@ extern "C" fn kmain_stage2() -> ! {
     println!("hello!");
 
     // enable scheduler
-    smp::SCHEDULER_READY.store(true, Ordering::Release);
+    sched::SCHEDULER_READY.store(true, Ordering::Release);
     unsafe {
         riscv::interrupt::supervisor::enable();
     }
@@ -313,4 +313,5 @@ extern "C" fn kmain_stage2() -> ! {
 
 extern "C" fn wrapper_ls() {
     fs::ls();
+    sched::yield_now();
 }

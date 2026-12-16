@@ -1,15 +1,14 @@
 use crate::ipi;
+use crate::sched;
 use crate::timer;
 use crate::trap;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use limine::mp::MpInfo;
 use limine::request::{MpRespData, Response};
 use log::*;
 
 pub static READY_CORES: AtomicUsize = AtomicUsize::new(0);
 pub static MASTER_HARTID: AtomicUsize = AtomicUsize::new(0);
-
-pub static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
 
 pub fn init_smp(smp: &Response<MpRespData>) {
     let bsp_hartid = smp.bsp_hartid;
@@ -40,7 +39,7 @@ extern "C" fn ap_main(cpu: &MpInfo) -> ! {
     READY_CORES.fetch_add(1, Ordering::Release);
     trace!("{} core alive", logical_id);
 
-    while !SCHEDULER_READY.load(Ordering::Acquire) {
+    while !sched::SCHEDULER_READY.load(Ordering::Acquire) {
         core::hint::spin_loop();
     }
 

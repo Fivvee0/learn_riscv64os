@@ -6,10 +6,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bit_field::BitField;
 use core::arch::asm;
-use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, Ordering};
 use riscv::asm::sfence_vma_all;
 use riscv::register::satp::{self, Satp};
 use spin::{Mutex, Once};
+
+pub static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadState {

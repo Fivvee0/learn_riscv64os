@@ -2,13 +2,12 @@ use crate::HHDM;
 use crate::pmm;
 use bit_field::BitField;
 use bitflags::bitflags;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use limine::memmap::{
     MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_EXECUTABLE_AND_MODULES, MEMMAP_FRAMEBUFFER, MEMMAP_USABLE,
 };
 use limine::request::MemmapResponse;
 use riscv::register::satp;
-use spin::Mutex;
+use spin::{Mutex, Once};
 
 // RISCV64 uses 64 bits Page Table Entry which are formatted like this:
 // ____10____|____44___|____10____
@@ -28,7 +27,25 @@ pub static KERNEL_PT: Mutex<Option<&'static mut PageTable>> = Mutex::new(None);
 pub const PAGE_SHIFT: u64 = 12;
 pub const PAGE_SIZE: u64 = 4096;
 
-pub static PAGING_LEVELS: AtomicUsize = AtomicUsize::new(0);
+// Huge pages
+pub const MEGA_PAGE_SIZE: u64 = 2 * 1024 * 1024;
+pub const GIGA_PAGE_SIZE: u64 = 1024 * 1024 * 1024;
+
+// Kernel constants
+pub const KERNEL_ASID: usize = 0;
+pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
+pub const KERNEL_STACK_PAGES: u64 = 16;
+pub const KERNEL_STACK_SIZE: u64 = KERNEL_STACK_PAGES * PAGE_SIZE; // 16*PAGE_SIZE = 64 KiB
+
+#[repr(usize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageSize {
+    Page4KB = 0,
+    Page2MB = 1,
+    Page1GB = 2,
+}
+
+pub static PAGING_MODE: Once<PagingMode> = Once::new();
 
 #[inline]
 pub const fn phys_to_ppn(phys_addr: u64) -> u64 {
@@ -38,6 +55,14 @@ pub const fn phys_to_ppn(phys_addr: u64) -> u64 {
 #[inline]
 pub const fn ppn_to_phys(ppn: u64) -> u64 {
     ppn << PAGE_SHIFT
+}
+
+#[inline]
+pub fn get_level() -> usize {
+    PAGING_MODE
+        .get()
+        .expect("paging mode not initialized")
+        .levels()
 }
 
 #[inline]
@@ -64,6 +89,34 @@ bitflags! {
         const D = 1 << 7; // Dirty - was it modified by someone after zerozing it
         const RS1 = 1 << 8; // Reserved for software 1
         const RS2 = 1 << 9; // Reserved for software 2
+    }
+}
+
+#[repr(usize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagingMode {
+    Sv39 = 3,
+    Sv48 = 4,
+    Sv57 = 5,
+}
+
+impl PagingMode {
+    pub const fn levels(self) -> usize {
+        self as usize
+    }
+}
+
+impl PageSize {
+    const fn size(self) -> u64 {
+        match self {
+            Self::Page4KB => PAGE_SIZE,
+            Self::Page2MB => MEGA_PAGE_SIZE,
+            Self::Page1GB => GIGA_PAGE_SIZE,
+        }
+    }
+
+    const fn level(self) -> usize {
+        self as usize
     }
 }
 
@@ -123,8 +176,10 @@ impl PageTable {
             !(flags.contains(PteFlags::W) && !flags.contains(PteFlags::R)),
             "W&!R violation virtual address: {virt_addr:#x}"
         );
+        assert!(phys_addr.is_multiple_of(PAGE_SIZE));
+        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
 
-        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let levels = get_level();
         let vpn = extract_vpn(virt_addr);
 
         let mut current_table = self;
@@ -155,7 +210,7 @@ impl PageTable {
             flags | PteFlags::V | PteFlags::A | PteFlags::D,
         );
 
-        riscv::asm::sfence_vma(0, virt_addr as usize);
+        riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
     }
 
     pub fn unmap_page(&mut self, virt_addr: u64) {
@@ -163,8 +218,9 @@ impl PageTable {
             virt_addr.is_multiple_of(PAGE_SIZE),
             "unaligned virtual address: {virt_addr:#x}"
         );
+        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
 
-        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let levels = get_level();
         let vpn = extract_vpn(virt_addr);
 
         let mut current_table = self;
@@ -189,7 +245,7 @@ impl PageTable {
 
         *leaf = PageTableEntry(0);
 
-        riscv::asm::sfence_vma(0, virt_addr as usize);
+        riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
     }
 
     pub fn protect_page(&mut self, virt_addr: u64, new_flags: PteFlags) {
@@ -201,8 +257,9 @@ impl PageTable {
             !new_flags.contains(PteFlags::X | PteFlags::W),
             "W^X violation virtual address: {virt_addr:#x}"
         );
+        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
 
-        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let levels = get_level();
         let vpn = extract_vpn(virt_addr);
 
         let mut current_table = self;
@@ -222,7 +279,7 @@ impl PageTable {
 
         leaf.set(ppn, new_flags | PteFlags::V | PteFlags::A | PteFlags::D);
 
-        riscv::asm::sfence_vma(0, virt_addr as usize);
+        riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
     }
 
     pub fn map_mmio(&mut self, phys_base: u64, size: u64) -> u64 {
@@ -251,14 +308,14 @@ impl PageTable {
         let start_v = start as u64;
         let end_v = end as u64;
 
-        for virt in (start_v..end_v).step_by(4096) {
+        for virt in (start_v..end_v).step_by(PAGE_SIZE as usize) {
             let phys = phys_base + (virt - virt_base);
             self.map_page(phys, virt, flags);
         }
     }
 
     pub fn free_user(&mut self) -> usize {
-        let levels = PAGING_LEVELS.load(Ordering::Relaxed);
+        let levels = get_level();
 
         let mut freed_pages = 0;
 
@@ -383,7 +440,7 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
                 let start = entry.base;
                 let end = entry.base + entry.length;
 
-                for phys in (start..end).step_by(4096) {
+                for phys in (start..end).step_by(PAGE_SIZE as usize) {
                     let virt = phys_to_virt(phys);
                     root_pt.map_page(phys, virt, PteFlags::R | PteFlags::W | PteFlags::G);
                 }
@@ -392,8 +449,6 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
         }
     }
 }
-
-pub const KERNEL_ASID: usize = 0;
 
 pub fn activate(root_pt: &PageTable, asid: usize) {
     let root_virt = root_pt as *const PageTable as u64;
@@ -405,10 +460,6 @@ pub fn activate(root_pt: &PageTable, asid: usize) {
         riscv::asm::sfence_vma_all();
     }
 }
-
-pub const KERNEL_STACK_TOP: u64 = 0xFFFF_FFFF_C000_0000;
-pub const KERNEL_STACK_PAGES: u64 = 16;
-pub const KERNEL_STACK_SIZE: u64 = KERNEL_STACK_PAGES * PAGE_SIZE; // 16*PAGE_SIZE = 64 KiB
 
 pub fn alloc_kernel_stack(root_pt: &mut PageTable) -> u64 {
     // Page below (KERNEL_STACK_TOP - (KERNEL_STACK_PAGES + 1) * PAGE_SIZE)
