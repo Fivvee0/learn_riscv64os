@@ -13,7 +13,7 @@ QEMU_MEMORY = "512M"
 
 ISO_ROOT = "iso_root"
 LIMINE_DIR = "limine"
-LIMINE_VER = "v12.11.3"
+LIMINE_VER = "v12.12.0"
 LIMINE_URL = "https://github.com/Limine-Bootloader/Limine/releases/download/${LIMINE_VER}/limine-binary.tar.gz"
 
 [tasks.default]
