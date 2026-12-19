@@ -1,5 +1,6 @@
 use crate::ipi;
 use crate::irq;
+use crate::sched;
 use crate::syscall;
 use crate::timer;
 use bit_field::BitField;
@@ -264,17 +265,48 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
     let from_user = sstatus::read().spp() == SPP::User;
 
     match scause.cause() {
-        Trap::Exception(code) => match Exception::from_number(code) {
-            Ok(Exception::UserEnvCall) if from_user => syscall::syscall_handler(tf),
-            Ok(Exception::Breakpoint) if !from_user => {
-                let _ = sbi_rt::set_timer(u64::MAX);
-
-                let instr = unsafe { *(tf.sepc as *const u16) };
-                tf.sepc += if instr.get_bits(0..2) == 0b11 { 4 } else { 2 };
+        Trap::Exception(code) => match (Exception::from_number(code), from_user) {
+            (Ok(Exception::UserEnvCall), true) => syscall::syscall_handler(tf),
+            (
+                Ok(
+                    exc @ (Exception::InstructionPageFault
+                    | Exception::LoadPageFault
+                    | Exception::StorePageFault),
+                ),
+                true,
+            ) => {
+                log::warn!(
+                    "user page fault: {:?} at stval={:#x}, sepc={:#x}",
+                    exc,
+                    stval,
+                    tf.sepc
+                );
+                sched::exit_current(11); // SIGSEGV
             }
-            err => {
+            (
+                Ok(
+                    exc @ (Exception::IllegalInstruction
+                    | Exception::InstructionFault
+                    | Exception::LoadFault
+                    | Exception::StoreFault
+                    | Exception::InstructionMisaligned
+                    | Exception::LoadMisaligned
+                    | Exception::StoreMisaligned
+                    | Exception::Breakpoint),
+                ),
+                true,
+            ) => {
+                log::warn!(
+                    "user process crashed: {:?}, stval={:#x}, sepc={:#x}",
+                    exc,
+                    stval,
+                    tf.sepc
+                );
+                sched::exit_current(9); // SIGKILL
+            }
+            (err, _) => {
                 panic!(
-                    "trap exception(unhandled): (from_user={}): {:?} (code={}), stval={:#x}, sepc={:#x}",
+                    "trap exception(not handled): (from_user={}): {:?} (code={}), stval={:#x}, sepc={:#x}",
                     from_user, err, code, stval, tf.sepc
                 );
             }
@@ -284,7 +316,7 @@ extern "C" fn trap_handler(tf: &mut TrapFrame) {
             Ok(Interrupt::SupervisorSoft) => ipi::handle_ipi(),
             Ok(Interrupt::SupervisorTimer) => timer::timer_handler(),
             _ => panic!(
-                "trap interrupt: {:?} (code={}), stval={:#x}, sepc={:#x}",
+                "trap interrupt(not handled): {:?} (code={}), stval={:#x}, sepc={:#x}",
                 Interrupt::from_number(code),
                 code,
                 stval,

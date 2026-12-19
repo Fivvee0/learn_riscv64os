@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bit_field::BitField;
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use riscv::asm;
 use riscv::register::satp::{self, Satp};
 use spin::{Mutex, Once};
@@ -94,6 +94,7 @@ pub fn init(cpu_count: usize) {
     });
 }
 
+static ASID_MASK: AtomicUsize = AtomicUsize::new(0);
 static NEXT_TID: AtomicU16 = AtomicU16::new(1); // zero is kernel
 
 pub fn spawn(entry: extern "C" fn()) {
@@ -165,7 +166,9 @@ pub fn schedule() {
     if next_satp != satp::read() {
         unsafe {
             satp::write(next_satp);
-            asm::sfence_vma((*next_thread).id as usize, 0);
+            if ASID_MASK.load(Ordering::Relaxed) == 0 {
+                asm::sfence_vma_all();
+            }
         }
     }
 
@@ -199,11 +202,14 @@ extern "C" fn thread_entry_trampoline() -> ! {
 
 pub fn spawn_user(elf: crate::elf::LoadedElf) {
     let id = NEXT_TID.fetch_add(1, Ordering::Relaxed);
+    let asid = alloc_asid(id);
     let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice();
     let mut stack_top = stack.as_ptr() as usize + stack.len();
     stack_top.set_bits(0..4, 0);
 
-    let tf_addr = stack_top - 288;
+    let tf_size = core::mem::size_of::<trap::TrapFrame>();
+    let mut tf_addr = stack_top - tf_size;
+    tf_addr.set_bits(0..4, 0);
     let tf = unsafe { &mut *(tf_addr as *mut trap::TrapFrame) };
     *tf = trap::TrapFrame::default();
     tf.sepc = elf.entry as usize;
@@ -221,7 +227,7 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
 
     let mut user_satp = Satp::from_bits(0);
     user_satp.set_mode(satp::read().mode());
-    user_satp.set_asid(id as usize);
+    user_satp.set_asid(asid);
     user_satp.set_ppn(ppn);
 
     let thread = Box::new(Thread {
@@ -300,11 +306,42 @@ pub fn finish_switch() {
                 SCHEDULER.lock().push_back(Box::from_raw(prev));
             } else if (*prev).state == ThreadState::Dead {
                 let mut dead_box = Box::from_raw(prev);
+                let asid = dead_box.satp.asid();
                 if let Some(pt) = dead_box.user_pt.take() {
                     let freed = pt.free_user();
                     log::debug!("process {} exited, freed {} pages", dead_box.id, freed);
                 }
+                if ASID_MASK.load(Ordering::Relaxed) != 0 {
+                    asm::sfence_vma(asid, 0);
+                } else {
+                    asm::sfence_vma_all();
+                }
             }
         }
     });
+}
+
+pub fn init_asid() {
+    let original = satp::read();
+    let mut probe = original;
+    probe.set_asid(0xFFFF);
+
+    unsafe {
+        satp::write(probe);
+        let supported_mask = satp::read().asid();
+        satp::write(original);
+        riscv::asm::sfence_vma_all();
+
+        ASID_MASK.store(supported_mask, Ordering::Relaxed);
+        log::info!("hardware ASID mask: {:#x}", supported_mask,);
+    }
+}
+
+fn alloc_asid(tid: u16) -> usize {
+    let mask = ASID_MASK.load(Ordering::Relaxed);
+    if mask == 0 {
+        return 0;
+    }
+    let asid = (tid as usize) & mask;
+    if asid == 0 { 1 } else { asid }
 }
