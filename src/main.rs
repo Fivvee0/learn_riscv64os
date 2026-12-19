@@ -250,7 +250,7 @@ extern "C" fn kmain_stage2() -> ! {
     // init plic
     plic::init(root_pt, devices.plic, devices.plic_ndev);
     // register uart irq
-    if let Some(uart_irq) = devices.uart.irq {
+    if let Some(uart_irq) = devices.uart.dev.irq {
         plic::enable_irq(uart_irq);
     }
 
