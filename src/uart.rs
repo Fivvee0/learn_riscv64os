@@ -1,4 +1,4 @@
-use crate::dev::DeviceInfo;
+use crate::dev::UartInfo;
 use crate::fb;
 use crate::vmm;
 use core::fmt::{self, Write};
@@ -17,15 +17,15 @@ pub static IRQ_UART: Once<u32> = Once::new();
 pub struct Uart;
 
 impl Uart {
-    pub fn init(root_pt: &mut PageTable, uart_device: DeviceInfo) {
-        let phys_base = uart_device.base;
-        let size = uart_device.size;
+    pub fn init(root_pt: &mut PageTable, uart_device: UartInfo) {
+        let phys_base = uart_device.dev.base;
+        let size = uart_device.dev.size;
         root_pt.map_mmio(phys_base, size);
 
-        let ptr = vmm::phys_to_virt(uart_device.base) as *mut u8;
-        IRQ_UART.call_once(|| uart_device.irq.expect("irq not found for uart"));
+        let ptr = vmm::phys_to_virt(uart_device.dev.base) as *mut u8;
+        IRQ_UART.call_once(|| uart_device.dev.irq.expect("irq not found for uart"));
         let mmio_address = NonNull::new(ptr).unwrap();
-        let mut uart = unsafe { Uart16550::new_mmio(mmio_address, 1).unwrap() };
+        let mut uart = unsafe { Uart16550::new_mmio(mmio_address, uart_device.stride).unwrap() };
         uart.init(Config::default())
             .expect("should init device successfully");
 

@@ -10,8 +10,14 @@ pub struct DeviceInfo {
 }
 
 #[derive(Clone, Copy)]
+pub struct UartInfo {
+    pub dev: DeviceInfo,
+    pub stride: u8,
+}
+
+#[derive(Clone, Copy)]
 pub struct PlatformDevices {
-    pub uart: DeviceInfo,
+    pub uart: UartInfo,
     pub plic: DeviceInfo,
     pub plic_ndev: u32,
     pub rtc: Option<DeviceInfo>,
@@ -36,10 +42,18 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
                 .interrupts()
                 .and_then(|mut it| it.next())
                 .map(|i| i as u32);
-            DeviceInfo {
-                base: reg.starting_address as u64,
-                size: reg.size.expect("can't read size of uart") as u64,
-                irq,
+            let reg_shift = dev
+                .property("reg-shift")
+                .and_then(|p| p.as_usize())
+                .unwrap_or(0) as u8;
+            let stride = 1 << reg_shift;
+            UartInfo {
+                dev: DeviceInfo {
+                    base: reg.starting_address as u64,
+                    size: reg.size.expect("can't read size of uart") as u64,
+                    irq,
+                },
+                stride,
             }
         })
         .expect("uart not found");
