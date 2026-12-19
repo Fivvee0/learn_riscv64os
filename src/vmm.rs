@@ -360,6 +360,73 @@ impl PageTable {
         pmm::free_page(table_phys);
         freed + 1
     }
+
+    pub fn map_huge_page(
+        &mut self,
+        phys_addr: u64,
+        virt_addr: u64,
+        page_size: PageSize,
+        flags: PteFlags,
+    ) {
+        let size = page_size.size();
+        let target_level = page_size.level();
+        assert!(
+            phys_addr.is_multiple_of(size),
+            "unaligned physical address for {:?}: {phys_addr:#x}",
+            page_size
+        );
+        assert!(
+            virt_addr.is_multiple_of(size),
+            "unaligned virtual address for {:?}: {virt_addr:#x}",
+            page_size
+        );
+        assert!(
+            !flags.contains(PteFlags::X | PteFlags::W),
+            "W^X violation virtual address: {virt_addr:#x}"
+        );
+        assert!(
+            !(flags.contains(PteFlags::W) && !flags.contains(PteFlags::R)),
+            "W&!R violation virtual address: {virt_addr:#x}"
+        );
+        assert!(phys_addr.is_multiple_of(PAGE_SIZE));
+        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
+
+        let levels = get_level();
+        let vpn = extract_vpn(virt_addr);
+
+        let mut current_table = self;
+
+        for level in ((target_level + 1)..levels).rev() {
+            let entry = &mut current_table.entries[vpn[level]];
+
+            if !entry.is_valid() {
+                let pt_phys = pmm::alloc_page().expect("OOM allocating page table");
+                let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
+
+                unsafe { (*pt_virt).zero() };
+
+                entry.set(phys_to_ppn(pt_phys), PteFlags::V);
+            } else {
+                assert!(
+                    !entry.is_leaf(),
+                    "overlapping huge page mapping at level {level} for {virt_addr:#x}"
+                );
+            }
+
+            let pt_phys = ppn_to_phys(entry.ppn());
+            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
+            current_table = unsafe { &mut *pt_virt };
+        }
+
+        let leaf = &mut current_table.entries[vpn[target_level]];
+
+        leaf.set(
+            phys_to_ppn(phys_addr),
+            flags | PteFlags::V | PteFlags::A | PteFlags::D,
+        );
+
+        riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
+    }
 }
 
 pub fn init_vmm() -> &'static mut PageTable {
@@ -443,6 +510,44 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
                 for phys in (start..end).step_by(PAGE_SIZE as usize) {
                     let virt = phys_to_virt(phys);
                     root_pt.map_page(phys, virt, PteFlags::R | PteFlags::W | PteFlags::G);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+pub fn map_hhdm_huge(root_pt: &mut PageTable, memmap: &MemmapResponse) {
+    let flags = PteFlags::R | PteFlags::W | PteFlags::G;
+
+    for entry in memmap.entries() {
+        match entry.type_ {
+            MEMMAP_USABLE
+            | MEMMAP_BOOTLOADER_RECLAIMABLE
+            | MEMMAP_EXECUTABLE_AND_MODULES
+            | MEMMAP_FRAMEBUFFER => {
+                let mut phys = entry.base;
+                let end = entry.base + entry.length;
+
+                while phys < end {
+                    let virt = phys_to_virt(phys);
+                    let remaining = end - phys;
+
+                    if remaining >= GIGA_PAGE_SIZE
+                        && phys.is_multiple_of(GIGA_PAGE_SIZE)
+                        && virt.is_multiple_of(GIGA_PAGE_SIZE)
+                    {
+                        root_pt.map_huge_page(phys, virt, PageSize::Page1GB, flags);
+                        phys += GIGA_PAGE_SIZE;
+                    } else if remaining >= MEGA_PAGE_SIZE
+                        && phys.is_multiple_of(MEGA_PAGE_SIZE)
+                        && virt.is_multiple_of(MEGA_PAGE_SIZE)
+                    {
+                        root_pt.map_huge_page(phys, virt, PageSize::Page2MB, flags);
+                        phys += MEGA_PAGE_SIZE;
+                    } else {
+                        root_pt.map_huge_page(phys, virt, PageSize::Page4KB, flags);
+                        phys += PAGE_SIZE;
+                    }
                 }
             }
             _ => {}

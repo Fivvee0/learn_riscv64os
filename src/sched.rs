@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use bit_field::BitField;
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, Ordering};
-use riscv::asm::sfence_vma_all;
+use riscv::asm;
 use riscv::register::satp::{self, Satp};
 use spin::{Mutex, Once};
 
@@ -45,7 +45,7 @@ pub static SCHEDULER: Mutex<VecDeque<Box<Thread>>> = Mutex::new(VecDeque::new())
 
 impl Thread {
     fn new(entry: extern "C" fn(), id: u16) -> Box<Thread> {
-        let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice();
+        let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice(); // 16KB of stack
         let mut stack_top = stack.as_ptr() as usize + stack.len();
 
         stack_top.set_bits(0..4, 0);
@@ -129,6 +129,7 @@ pub fn current_cpu() -> &'static CpuLocalContext {
 }
 
 pub fn schedule() {
+    finish_switch();
     let cpu = current_cpu();
     let old_thread = cpu.current_thread.load(Ordering::Relaxed);
     let idle_thread = &*cpu.idle_thread as *const Thread as *mut Thread;
@@ -164,7 +165,7 @@ pub fn schedule() {
     if next_satp != satp::read() {
         unsafe {
             satp::write(next_satp);
-            sfence_vma_all();
+            asm::sfence_vma((*next_thread).id as usize, 0);
         }
     }
 

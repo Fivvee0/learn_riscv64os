@@ -164,9 +164,10 @@ extern "C" fn kmain() -> ! {
     };
     vmm::PAGING_MODE.call_once(|| levels);
 
-    // init heap
-    let claimed = allocator::init_heap();
-    log::trace!("heap size {}MiB", claimed / (1024 * 1024));
+    // init pmm & heap
+    let total_ram = pmm::init_pmm();
+    log::trace!("pmm managed ram {} MiB", total_ram / (1024 * 1024));
+    allocator::init_heap();
 
     // init frambuffer
     if let Some(framebuffer) = FB_REQUEST
@@ -197,7 +198,7 @@ extern "C" fn kmain() -> ! {
 
     // own paging setup
     vmm::map_kernel(root_pt, krnl_addr_phys, krnl_addr_virt);
-    vmm::map_hhdm(root_pt, memmap);
+    vmm::map_hhdm_huge(root_pt, memmap);
     let old_satp = riscv::register::satp::read().bits();
     vmm::activate(root_pt, vmm::KERNEL_ASID);
     let new_satp = riscv::register::satp::read().bits();
@@ -279,8 +280,8 @@ extern "C" fn kmain_stage2() -> ! {
         "reclaimed {} MiB from bootloader",
         reclaimed / (1024 * 1024)
     );
-    let claimed = allocator::claim_all_free();
-    log::trace!("heap got {} MiB more", claimed / (1024 * 1024));
+    let claimed = pmm::claim_all_free();
+    log::trace!("pmm got {} MiB more", claimed / (1024 * 1024));
 
     drop(pt_guard);
 

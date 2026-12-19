@@ -29,12 +29,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
 
 [[package]]
-name = "allocator-api2"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c880a97d28a3681c0267bd29cff89621202715b065127cd445fa0f0fe0aa2880"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -202,9 +196,10 @@ dependencies = [
  "sbi-rt",
  "spin",
  "structured-zstd",
- "talc",
  "tar-no-std",
+ "the-buddy-system",
  "the-memblock",
+ "the-slab",
  "time",
  "uart_16550",
 ]
@@ -487,16 +482,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "talc"
-version = "5.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bdc62107e1a4c0a67e090afe41d515f95e3a4d0c6b14c9fdab8732613001497"
-dependencies = [
- "allocator-api2",
- "lock_api",
-]
-
-[[package]]
 name = "tar-no-std"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -505,6 +490,29 @@ dependencies = [
  "bitflags",
  "log",
  "num-traits",
+]
+
+[[package]]
+name = "the-buddy-system"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dd8028e1199aa8a27dd1b41ab44720678a5c9150f25f4e1a625bde6c8675129"
+dependencies = [
+ "bitflags",
+ "the-buddy-system-derive",
+ "the-mm-core",
+]
+
+[[package]]
+name = "the-buddy-system-derive"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d931d94092ff8727f7c63c8025cdf41a530c59ebb62369a7973e10f88d799ea"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -535,6 +543,16 @@ name = "the-mm-core"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "444e73bff0114ef5fde0438273fff7d766c867e863b98d17fc5d7c445ac2db42"
+
+[[package]]
+name = "the-slab"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffe04ef387e2c809a05e14c0caaf33670495d8505a00cbd60256f93ee9a65152"
+dependencies = [
+ "the-buddy-system",
+ "the-mm-core",
+]
 
 [[package]]
 name = "thiserror"

@@ -1,67 +1,55 @@
-use crate::vmm;
+use core::alloc::{GlobalAlloc, Layout};
 use spin::Mutex;
-use talc::{TalcLock, source::Manual};
-use the_memblock::MemblockFlags;
+use the_slab::{BuddyPages, KernelHeap};
 
-#[global_allocator]
-static ALLOCATOR: TalcLock<Mutex<()>, Manual> = TalcLock::new(Manual);
-
-pub fn init_heap() -> u64 {
-    let mut mb = crate::mem::MEMBLOCK.lock();
-    let mut alloc = ALLOCATOR.lock();
-    let mut total_claimed = 0;
-    let mut claimed_ranges = [(0, 0); 64];
-    let mut count = 0;
-
-    for (start, end) in mb.free_mem_ranges(MemblockFlags::empty()) {
-        let len = end - start;
-
-        let virt_start = vmm::phys_to_virt(start) as *mut u8;
-        unsafe {
-            if alloc.claim(virt_start, len as usize).is_some() {
-                total_claimed += len;
-                if count < claimed_ranges.len() {
-                    claimed_ranges[count] = (start, len);
-                    count += 1;
-                }
-            }
-        }
-    }
-
-    for &(start, len) in &claimed_ranges[..count] {
-        mb.reserve(start, len).expect("failed to reserve heap");
-    }
-
-    assert!(total_claimed > 0, "no ram for kernel heap");
-
-    total_claimed
+pub struct SlabGlobalAllocator {
+    heap: Mutex<KernelHeap>,
 }
 
-pub fn claim_all_free() -> u64 {
-    let mut mb = crate::mem::MEMBLOCK.lock();
-    let mut alloc = ALLOCATOR.lock();
-    let mut total_claimed = 0;
+#[global_allocator]
+static ALLOCATOR: SlabGlobalAllocator = SlabGlobalAllocator {
+    heap: Mutex::new(KernelHeap::uninit()),
+};
 
-    let mut claimed_ranges = [(0, 0); 64];
-    let mut count = 0;
+pub fn init_heap() {
+    let mut pmm_guard = crate::pmm::PMM.lock();
+    let pmm = pmm_guard
+        .as_mut()
+        .expect("pmm must be initialized before heap");
+    let mut pages = BuddyPages::new(&mut pmm.buddy, pmm.map);
 
-    for (start, end) in mb.free_mem_ranges(MemblockFlags::empty()) {
-        let len = end - start;
-        let virt_start = vmm::phys_to_virt(start) as *mut u8;
-        unsafe {
-            if alloc.claim(virt_start, len as usize).is_some() {
-                total_claimed += len;
-                if count < claimed_ranges.len() {
-                    claimed_ranges[count] = (start, len);
-                    count += 1;
-                }
-            }
+    let mut heap = ALLOCATOR.heap.lock();
+    heap.init(&mut pages).expect("heap initialization failed");
+}
+
+unsafe impl GlobalAlloc for SlabGlobalAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let mut pmm_guard = crate::pmm::PMM.lock();
+        let pmm = match pmm_guard.as_mut() {
+            Some(p) => p,
+            None => return core::ptr::null_mut(),
+        };
+        let mut pages = BuddyPages::new(&mut pmm.buddy, pmm.map);
+
+        let size = layout.size().max(layout.align());
+
+        let mut heap = self.heap.lock();
+        match heap.alloc(&mut pages, size) {
+            Ok(ptr) => ptr.as_ptr(),
+            Err(_) => core::ptr::null_mut(),
         }
     }
 
-    for &(start, len) in &claimed_ranges[..count] {
-        mb.reserve(start, len).expect("failed to reserve heap");
-    }
+    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+        let Some(non_null) = core::ptr::NonNull::new(ptr) else {
+            return;
+        };
 
-    total_claimed
+        let mut pmm_guard = crate::pmm::PMM.lock();
+        let pmm = pmm_guard.as_mut().expect("pmm not initialized");
+        let mut pages = BuddyPages::new(&mut pmm.buddy, pmm.map);
+
+        let mut heap = self.heap.lock();
+        unsafe { heap.free(&mut pages, non_null) }.expect("heap free error");
+    }
 }

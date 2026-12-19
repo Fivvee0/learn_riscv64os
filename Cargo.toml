@@ -15,13 +15,14 @@ riscv = "0.16.1"
 sbi-rt = "0.0.4"
 the-memblock = "0.3.0"
 bit_field = "0.10.4"
-talc = "5.2.0"
 riscv_goldfish = "0.1.1"
 time = { version = "0.3.55", default-features = false }
 tar-no-std = "0.6.0"
 structured-zstd = { version = "0.4.4", default-features = false }
 log = { version = "0.4.35", default-features = false }
 os-terminal = "0.7.4"
+the-buddy-system = "0.2.0"
+the-slab = { version = "0.2.0", features = ["buddy"] }
 
 [profile.release]
 opt-level = 3
