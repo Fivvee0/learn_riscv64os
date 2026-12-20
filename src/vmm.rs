@@ -185,7 +185,7 @@ impl PageTable {
         let mut current_table = self;
 
         for level in (1..levels).rev() {
-            let entry = &mut current_table.entries[vpn[level] as usize];
+            let entry = &mut current_table.entries[vpn[level]];
 
             if !entry.is_valid() {
                 let pt_phys = pmm::alloc_page().expect("OOM (probably)");
@@ -203,7 +203,7 @@ impl PageTable {
             current_table = unsafe { &mut *pt_virt };
         }
 
-        let leaf = &mut current_table.entries[vpn[0] as usize];
+        let leaf = &mut current_table.entries[vpn[0]];
 
         leaf.set(
             phys_to_ppn(phys_addr),
@@ -226,7 +226,7 @@ impl PageTable {
         let mut current_table = self;
 
         for level in (1..levels).rev() {
-            let entry = &mut current_table.entries[vpn[level] as usize];
+            let entry = &mut current_table.entries[vpn[level]];
 
             if !entry.is_valid() {
                 return;
@@ -237,7 +237,7 @@ impl PageTable {
             current_table = unsafe { &mut *pt_virt };
         }
 
-        let leaf = &mut current_table.entries[vpn[0] as usize];
+        let leaf = &mut current_table.entries[vpn[0]];
 
         if !leaf.is_valid() {
             return;
@@ -265,7 +265,7 @@ impl PageTable {
         let mut current_table = self;
 
         for level in (1..levels).rev() {
-            let entry = &mut current_table.entries[vpn[level] as usize];
+            let entry = &mut current_table.entries[vpn[level]];
 
             assert!(entry.is_valid(), "can't change flags of unmapped page");
 
@@ -274,7 +274,7 @@ impl PageTable {
             current_table = unsafe { &mut *pt_virt };
         }
 
-        let leaf = &mut current_table.entries[vpn[0] as usize];
+        let leaf = &mut current_table.entries[vpn[0]];
         let ppn = leaf.ppn();
 
         leaf.set(ppn, new_flags | PteFlags::V | PteFlags::A | PteFlags::D);
@@ -319,16 +319,13 @@ impl PageTable {
 
         let mut freed_pages = 0;
 
-        for i in 0..256 {
-            let entry = &self.entries[i];
-            if entry.is_valid() {
-                let child_phys = ppn_to_phys(entry.ppn());
-                if entry.is_leaf() {
-                    pmm::free_page(child_phys);
-                    freed_pages += 1;
-                } else {
-                    freed_pages += Self::free_table_recursive(child_phys, levels - 2);
-                }
+        for entry in self.entries.iter().take(256).filter(|e| e.is_valid()) {
+            let child_phys = ppn_to_phys(entry.ppn());
+            if entry.is_leaf() {
+                pmm::free_page(child_phys);
+                freed_pages += 1;
+            } else {
+                freed_pages += Self::free_table_recursive(child_phys, levels - 2);
             }
         }
 
@@ -342,8 +339,7 @@ impl PageTable {
         let table_virt = phys_to_virt(table_phys) as *const PageTable;
         let table = unsafe { &*table_virt };
 
-        for i in 0..512 {
-            let entry = &table.entries[i];
+        for entry in &table.entries {
             if !entry.is_valid() {
                 continue;
             }

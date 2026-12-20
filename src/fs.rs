@@ -19,7 +19,7 @@ pub fn init_from_module(mut raw: &[u8]) {
         return;
     }
 
-    let content_size = match read_frame_content_size(&raw) {
+    let content_size = match read_frame_content_size(raw) {
         Ok(FrameContentSize::Known(uncompressed_size)) => uncompressed_size as usize,
         _ => {
             println!("TarFS: content size missing in zstd header, estimating buffer (x3)");

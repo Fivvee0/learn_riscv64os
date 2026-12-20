@@ -25,6 +25,7 @@ pub struct Thread {
     pub user_pt: Option<&'static mut vmm::PageTable>,
     pub state: ThreadState,
     pub context: trap::KernelContext,
+    #[expect(dead_code, reason = "keeps the task stack allocation")]
     pub stack: Box<[u8]>,
     pub satp: Satp,
     pub entry: extern "C" fn(),
@@ -40,6 +41,7 @@ pub struct CpuLocalContext {
 
 unsafe impl Sync for CpuLocalContext {}
 
+#[allow(clippy::vec_box)]
 static CPU_LOCAL: Once<Vec<Box<CpuLocalContext>>> = Once::new();
 pub static SCHEDULER: Mutex<VecDeque<Box<Thread>>> = Mutex::new(VecDeque::new());
 
@@ -125,7 +127,7 @@ pub fn current_cpu() -> &'static CpuLocalContext {
     let addr: *const CpuLocalContext;
     unsafe {
         asm!("mv {}, tp", out(reg) addr);
-        &*(addr as *const CpuLocalContext)
+        &*addr
     }
 }
 
@@ -180,7 +182,7 @@ pub fn schedule() {
 }
 
 pub fn yield_now() {
-    riscv::interrupt::supervisor::free(|| schedule());
+    riscv::interrupt::supervisor::free(schedule);
 }
 
 extern "C" fn thread_entry_trampoline() -> ! {
@@ -194,7 +196,7 @@ extern "C" fn thread_entry_trampoline() -> ! {
         (*thread).state = ThreadState::Dead;
     }
 
-    riscv::interrupt::supervisor::free(|| schedule());
+    riscv::interrupt::supervisor::free(schedule);
     loop {
         riscv::asm::wfi();
     }

@@ -16,10 +16,10 @@ pub fn init_heap() {
     let pmm = pmm_guard
         .as_mut()
         .expect("pmm must be initialized before heap");
-    let mut pages = BuddyPages::new(&mut pmm.buddy, pmm.map);
+    let pages = BuddyPages::new(&mut pmm.buddy, pmm.map);
 
     let mut heap = ALLOCATOR.heap.lock();
-    heap.init(&mut pages).expect("heap initialization failed");
+    heap.init(&pages).expect("heap initialization failed");
 }
 
 unsafe impl GlobalAlloc for SlabGlobalAllocator {

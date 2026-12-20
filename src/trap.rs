@@ -3,7 +3,6 @@ use crate::irq;
 use crate::sched;
 use crate::syscall;
 use crate::timer;
-use bit_field::BitField;
 use core::arch::naked_asm;
 use riscv::interrupt::supervisor::{Exception, Interrupt};
 use riscv::register::scause::Trap;
