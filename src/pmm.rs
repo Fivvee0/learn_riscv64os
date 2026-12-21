@@ -63,7 +63,8 @@ pub fn init_pmm() -> u64 {
             .expect("failed to reserve in memblock");
     }
 
-    let virt_base = NonNull::new(vmm::phys_to_virt(min_phys) as *mut u8).unwrap();
+    let virt_base = NonNull::new(vmm::phys_to_virt(min_phys) as *mut u8)
+        .expect("invalid min_phys virtual address");
     let map = unsafe { DirectMap::new(min_phys, virt_base) };
 
     *PMM.lock() = Some(Pmm { buddy, map });

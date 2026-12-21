@@ -31,7 +31,10 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
     let uart = fdt
         .find_compatible(&["ns16550a"])
         .map(|dev| {
-            let reg = dev.reg().unwrap().next().unwrap();
+            let reg = dev
+                .reg()
+                .and_then(|mut regs| regs.next())
+                .expect("missing 'reg' property in dtb for uart");
             let irq = dev
                 .interrupts()
                 .and_then(|mut it| it.next())
@@ -49,7 +52,10 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
         .expect("plic not found");
 
     let plic = {
-        let reg = plic_dev.reg().unwrap().next().unwrap();
+        let reg = plic_dev
+            .reg()
+            .and_then(|mut regs| regs.next())
+            .expect("missing 'reg' property in dtb for plic");
         DeviceInfo {
             base: reg.starting_address as u64,
             size: reg.size.expect("can't read size of plic") as u64,
@@ -63,7 +69,10 @@ pub fn parse_dtb(dtb_virt_ptr: *const u8) -> PlatformDevices {
         .expect("plic riscv,ndev not found") as u32;
 
     let rtc = fdt.find_compatible(&["google,goldfish-rtc"]).map(|dev| {
-        let reg = dev.reg().unwrap().next().unwrap();
+        let reg = dev
+            .reg()
+            .and_then(|mut regs| regs.next())
+            .expect("missing 'reg' property in dtb for goldfish rtc");
         let irq = dev
             .interrupts()
             .and_then(|mut it| it.next())

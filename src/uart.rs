@@ -24,8 +24,9 @@ impl Uart {
 
         let ptr = vmm::phys_to_virt(uart_device.base) as *mut u8;
         IRQ_UART.call_once(|| uart_device.irq.expect("irq not found for uart"));
-        let mmio_address = NonNull::new(ptr).unwrap();
-        let mut uart = unsafe { Uart16550::new_mmio(mmio_address, 1).unwrap() };
+        let mmio_address = NonNull::new(ptr).expect("mmio uart address isn't valid");
+        let mut uart =
+            unsafe { Uart16550::new_mmio(mmio_address, 1).expect("uart initialization failed") };
         uart.init(Config::default())
             .expect("should init device successfully");
 
@@ -68,7 +69,7 @@ pub fn _print(args: fmt::Arguments) {
     // turn off interrupts to don't get uart blocked;
     riscv::interrupt::supervisor::free(|| {
         let _guard = PRINT_LOCK.lock();
-        Uart.write_fmt(args).unwrap();
+        let _ = Uart.write_fmt(args);
         fb::fb_print(args);
     });
 }
