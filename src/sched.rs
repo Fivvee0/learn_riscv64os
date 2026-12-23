@@ -1,5 +1,6 @@
 use crate::trap::switch_context;
-use crate::{trap, vmm};
+use crate::vmm::PageTable;
+use crate::{ipi, trap, vmm};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec;
@@ -9,6 +10,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use riscv::asm;
 use riscv::register::satp::{self, Satp};
+use riscv::register::sstatus;
 use spin::{Mutex, Once};
 
 pub static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
@@ -22,7 +24,7 @@ pub enum ThreadState {
 
 pub struct Thread {
     pub id: u16,
-    pub user_pt: Option<&'static mut vmm::PageTable>,
+    pub user_pt: Option<&'static mut PageTable>,
     pub state: ThreadState,
     pub context: trap::KernelContext,
     #[expect(dead_code, reason = "keeps the task stack allocation")]
@@ -36,7 +38,7 @@ pub struct CpuLocalContext {
     pub current_thread: AtomicPtr<Thread>,
     pub idle_thread: Box<Thread>,
     pub prev_thread: AtomicPtr<Thread>,
-    pub ipi_flags: core::sync::atomic::AtomicU32,
+    pub ipi_flags: AtomicU32,
 }
 
 unsafe impl Sync for CpuLocalContext {}
@@ -51,7 +53,7 @@ impl Thread {
         let mut stack_top = stack.as_ptr() as usize + stack.len();
 
         stack_top.set_bits(0..4, 0);
-        let mut st = riscv::register::sstatus::read();
+        let mut st = sstatus::read();
         st.set_sie(false);
         Box::new(Self {
             id,
@@ -64,7 +66,7 @@ impl Thread {
             },
             stack,
             entry,
-            satp: riscv::register::satp::read(),
+            satp: satp::read(),
             user_pt: None,
         })
     }
@@ -72,7 +74,7 @@ impl Thread {
 
 extern "C" fn idle_loop() {
     loop {
-        riscv::asm::wfi();
+        asm::wfi();
     }
 }
 
@@ -106,7 +108,7 @@ pub fn spawn(entry: extern "C" fn()) {
         let mut sched = SCHEDULER.lock();
         sched.push_back(thread);
     });
-    crate::ipi::send_ipi_all_others(crate::ipi::IpiFlags::RESCHED);
+    ipi::send_ipi_all_others(ipi::IpiFlags::RESCHED);
 }
 
 pub fn init_cpu_local(hartid: usize) {
@@ -198,7 +200,7 @@ extern "C" fn thread_entry_trampoline() -> ! {
 
     riscv::interrupt::supervisor::free(schedule);
     loop {
-        riscv::asm::wfi();
+        asm::wfi();
     }
 }
 
@@ -217,8 +219,8 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
     tf.sepc = elf.entry as usize;
     tf.regs[2] = elf.user_stack_top as usize;
 
-    let mut st = riscv::register::sstatus::read();
-    st.set_spp(riscv::register::sstatus::SPP::User);
+    let mut st = sstatus::read();
+    st.set_spp(sstatus::SPP::User);
     st.set_spie(true);
     st.set_sum(true);
     tf.sstatus = st.bits();
@@ -240,7 +242,7 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
             sp: tf_addr,
             s: [0; 12],
             sstatus: {
-                let mut st = riscv::register::sstatus::read();
+                let mut st = sstatus::read();
                 st.set_sie(false);
                 st.bits()
             },
@@ -254,7 +256,7 @@ pub fn spawn_user(elf: crate::elf::LoadedElf) {
     riscv::interrupt::supervisor::free(|| {
         SCHEDULER.lock().push_back(thread);
     });
-    crate::ipi::send_ipi_all_others(crate::ipi::IpiFlags::RESCHED);
+    ipi::send_ipi_all_others(ipi::IpiFlags::RESCHED);
 }
 
 #[unsafe(naked)]
@@ -279,7 +281,7 @@ pub fn exit_current(code: i32) -> ! {
     }
     yield_now();
     loop {
-        riscv::asm::wfi();
+        asm::wfi();
     }
 }
 
@@ -332,7 +334,7 @@ pub fn init_asid() {
         satp::write(probe);
         let supported_mask = satp::read().asid();
         satp::write(original);
-        riscv::asm::sfence_vma_all();
+        asm::sfence_vma_all();
 
         ASID_MASK.store(supported_mask, Ordering::Relaxed);
         log::info!("hardware ASID mask: {:#x}", supported_mask,);
