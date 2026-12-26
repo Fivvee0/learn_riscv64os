@@ -60,6 +60,6 @@ pub fn handle_ipi() {
     }
 
     if flags.contains(IpiFlags::RESCHED) {
-        sched::schedule();
+        sched::yield_now();
     }
 }

@@ -74,6 +74,9 @@ impl Thread {
 
 extern "C" fn idle_loop() {
     loop {
+        if !SCHEDULER.lock().is_empty() {
+            yield_now();
+        }
         asm::wfi();
     }
 }
@@ -128,12 +131,12 @@ pub fn init_cpu_local(hartid: usize) {
 pub fn current_cpu() -> &'static CpuLocalContext {
     let addr: *const CpuLocalContext;
     unsafe {
-        asm!("mv {}, tp", out(reg) addr);
+        asm!("mv {}, tp", out(reg) addr, options(nomem, nostack, preserves_flags));
         &*addr
     }
 }
 
-pub fn schedule() {
+fn schedule() {
     finish_switch();
     let cpu = current_cpu();
     let old_thread = cpu.current_thread.load(Ordering::Relaxed);
@@ -326,19 +329,21 @@ pub fn finish_switch() {
 }
 
 pub fn init_asid() {
-    let original = satp::read();
-    let mut probe = original;
-    probe.set_asid(0xFFFF);
+    riscv::interrupt::supervisor::free(|| {
+        let original = satp::read();
+        let mut probe = original;
+        probe.set_asid(0xFFFF);
 
-    unsafe {
-        satp::write(probe);
-        let supported_mask = satp::read().asid();
-        satp::write(original);
-        asm::sfence_vma_all();
+        unsafe {
+            satp::write(probe);
+            let supported_mask = satp::read().asid();
+            satp::write(original);
+            asm::sfence_vma_all();
 
-        ASID_MASK.store(supported_mask, Ordering::Relaxed);
-        log::info!("hardware ASID mask: {:#x}", supported_mask,);
-    }
+            ASID_MASK.store(supported_mask, Ordering::Relaxed);
+            log::info!("hardware ASID mask: {:#x}", supported_mask,);
+        }
+    });
 }
 
 fn alloc_asid(tid: u16) -> usize {

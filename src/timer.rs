@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use riscv::register::{sie, time};
 
-use crate::sched;
+use crate::sched::yield_now;
 
 static TIMEBASE_FREQ: AtomicU64 = AtomicU64::new(10_000_000); //default
 
@@ -27,5 +27,5 @@ pub fn init_hart() {
 
 pub fn timer_handler() {
     set_next_trigger();
-    sched::schedule();
+    yield_now();
 }
