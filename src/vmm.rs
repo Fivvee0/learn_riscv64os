@@ -425,28 +425,6 @@ impl PageTable {
     }
 }
 
-pub fn init_vmm() -> &'static mut PageTable {
-    // Raw satp register layout:
-    // ____4____|___16___|________44________
-    // MODE | ASID | Physical Page Nr
-    // Modes:
-    // 0 - no paging, 8 - Sv39 paging, 9 - Sv48 paging, 10 - Sv57 paging
-    // ASID - Address Space Identifier - not important for now
-
-    //let satp = satp::read();
-
-    // Physical address layout after (satp.ppn() << 12):
-    // ____8____|________44________|____12____
-    //   Zero   | Physical Page Nr |  Offset (0)
-    // Add hhdm offset to access the root page (first) table via virtual memory
-
-    //let root_phys = (satp.ppn() << PAGE_SHIFT) as u64;
-    //let root_virt = phys_to_virt(root_phys) as usize;
-    //unsafe { &mut *(root_virt as *mut PageTable) }
-
-    alloc_page_table()
-}
-
 #[inline]
 pub fn phys_to_virt(phys_addr: u64) -> u64 {
     phys_addr + unsafe { *HHDM.get_unchecked() } // we are sure that it exists

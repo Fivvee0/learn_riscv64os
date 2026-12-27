@@ -98,6 +98,7 @@ mod vmm;
 
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
+use log::LevelFilter;
 use riscv::register::satp::{self, Mode};
 use rtc::Rtc;
 use spin::Once;
@@ -113,7 +114,7 @@ extern "C" fn kmain() -> ! {
     assert!(BASE_REVISION.is_supported());
 
     // init logger
-    logger::init(log::LevelFilter::Trace);
+    logger::init(LevelFilter::Trace);
 
     // trap init
     trap::init();
@@ -194,14 +195,14 @@ extern "C" fn kmain() -> ! {
     }
 
     // init vmm
-    let root_pt = vmm::init_vmm();
+    let root_pt = vmm::alloc_page_table();
 
     // own paging setup
     vmm::map_kernel(root_pt, krnl_addr_phys, krnl_addr_virt);
     vmm::map_hhdm_huge(root_pt, memmap);
-    let old_satp = riscv::register::satp::read().bits();
+    let old_satp = satp::read().bits();
     vmm::activate(root_pt, vmm::KERNEL_ASID);
-    let new_satp = riscv::register::satp::read().bits();
+    let new_satp = satp::read().bits();
     log::trace!("satp: {old_satp:#x} -> {new_satp:#x}");
 
     // test vmm
@@ -315,5 +316,4 @@ extern "C" fn kmain_stage2() -> ! {
 
 extern "C" fn wrapper_ls() {
     fs::ls();
-    sched::yield_now();
 }
