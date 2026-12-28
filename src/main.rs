@@ -292,6 +292,7 @@ extern "C" fn kmain_stage2() -> ! {
     println!("hello!");
 
     // enable scheduler
+    sched::init_asid();
     sched::SCHEDULER_READY.store(true, Ordering::Release);
     unsafe {
         riscv::interrupt::supervisor::enable();
