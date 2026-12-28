@@ -1,6 +1,6 @@
 use crate::trap::switch_context;
 use crate::vmm::PageTable;
-use crate::{ipi, trap, vmm};
+use crate::{elf, ipi, trap, vmm};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec;
@@ -27,7 +27,7 @@ pub struct Thread {
     pub user_pt: Option<&'static mut PageTable>,
     pub state: ThreadState,
     pub context: trap::KernelContext,
-    #[expect(dead_code, reason = "keeps the task stack allocation")]
+    #[expect(dead_code, reason = "keeps the kernel stack allocation")]
     pub stack: Box<[u8]>,
     pub satp: Satp,
     pub entry: extern "C" fn(),
@@ -49,7 +49,8 @@ pub static SCHEDULER: Mutex<VecDeque<Box<Thread>>> = Mutex::new(VecDeque::new())
 
 impl Thread {
     fn new(entry: extern "C" fn(), id: u16) -> Box<Thread> {
-        let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice(); // 16KB of stack
+        let stack =
+            vec![0u8; (vmm::PAGE_SIZE * vmm::KERNEL_STACK_PAGES) as usize].into_boxed_slice();
         let mut stack_top = stack.as_ptr() as usize + stack.len();
 
         stack_top.set_bits(0..4, 0);
@@ -211,7 +212,7 @@ extern "C" fn thread_entry_trampoline() -> ! {
 pub fn spawn_user(elf: crate::elf::LoadedElf) {
     let id = NEXT_TID.fetch_add(1, Ordering::Relaxed);
     let asid = id as usize;
-    let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice();
+    let stack = vec![0u8; (vmm::PAGE_SIZE * elf::USER_STACK_PAGES) as usize].into_boxed_slice();
     let mut stack_top = stack.as_ptr() as usize + stack.len();
     stack_top.set_bits(0..4, 0);
 
