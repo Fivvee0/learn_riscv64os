@@ -93,10 +93,10 @@ cp limine.conf "${ISO_ROOT}/boot/limine/limine.conf"
 script = '''
 set -e
 mkdir -p "${ISO_ROOT}/boot/"
-TMP_TAR="${ISO_ROOT}/boot/initrd.tar"
+TMP_CPIO="${ISO_ROOT}/boot/initrd.cpio"
 
-tar --format=ustar -cf "${TMP_TAR}" -C initrd .
-zstd -f -19 --rm "${TMP_TAR}" -o "${ISO_ROOT}/boot/initrd.tar.zst"
+(cd initrd && find . -mindepth 1 | LC_ALL=C sort | cpio -o -H newc --quiet > "../${TMP_CPIO}")
+zstd -f -19 --rm "${TMP_CPIO}" -o "${ISO_ROOT}/boot/initrd.cpio.zst"
 '''
 
 [tasks.copy-limine-efi]

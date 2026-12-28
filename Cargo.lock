@@ -35,12 +35,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
-name = "autocfg"
-version = "1.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
-
-[[package]]
 name = "ax-riscv-plic"
 version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -99,6 +93,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "cpio_reader"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5793d74f50cf1460a969f028d40963d8d6e01ebae049dea976e944335c7df492"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]
@@ -186,6 +189,7 @@ dependencies = [
  "ax-riscv-plic",
  "bit_field",
  "bitflags",
+ "cpio_reader",
  "fdt",
  "goblin",
  "limine",
@@ -195,7 +199,6 @@ dependencies = [
  "riscv_goldfish",
  "sbi-rt",
  "spin",
- "tar-no-std",
  "the-buddy-system",
  "the-memblock",
  "the-slab",
@@ -257,15 +260,6 @@ name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
-
-[[package]]
-name = "num-traits"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
-dependencies = [
- "autocfg",
-]
 
 [[package]]
 name = "os-terminal"
@@ -473,17 +467,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "tar-no-std"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c282541bcce537197b72bfdd8528af1069b1eb9edc35c46f76cd5399b5cf5e5"
-dependencies = [
- "bitflags",
- "log",
- "num-traits",
 ]
 
 [[package]]

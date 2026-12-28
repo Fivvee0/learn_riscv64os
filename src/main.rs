@@ -184,7 +184,7 @@ extern "C" fn kmain() -> ! {
         let data = module_file.data();
         log::trace!("module {name} loaded");
 
-        if name == "/boot/initrd.tar.zst" {
+        if name == "/boot/initrd.cpio.zst" {
             fs::init_from_module(data);
             log::trace!("loaded initrd");
         }
