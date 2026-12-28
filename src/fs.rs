@@ -1,38 +1,26 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use spin::Once;
-use structured_zstd::decoding::{FrameContentSize, StreamingDecoder, read_frame_content_size};
-use structured_zstd::io::Read;
 use tar_no_std::TarArchiveRef;
-
-const ZSTD_MAGIC: u32 = 0xFD_2F_B5_28;
+use zstd_rs::{Decompressor, FrameHeader};
 
 static INITRD: Once<Box<[u8]>> = Once::new();
 
-pub fn init_from_module(mut raw: &[u8]) {
+pub fn init_from_module(raw: &[u8]) {
     if raw.is_empty() {
         panic!("initrd module is empty");
     }
 
-    if !raw.starts_with(&ZSTD_MAGIC.to_le_bytes()) {
+    if FrameHeader::parse(raw).is_err() {
         INITRD.call_once(|| Box::from(raw));
         return;
     }
 
-    let content_size = match read_frame_content_size(raw) {
-        Ok(FrameContentSize::Known(uncompressed_size)) => uncompressed_size as usize,
-        _ => {
-            println!("TarFS: content size missing in zstd header, estimating buffer (x3)");
-            raw.len() * 3
-        }
-    };
+    let mut decompressed = Vec::new();
 
-    let mut decoder = StreamingDecoder::new(&mut raw);
-    let mut decompressed = Vec::with_capacity(content_size);
-
-    decoder
-        .read_to_end(&mut decompressed)
-        .expect("TarFS: failed to decompress zstd archive");
+    Decompressor::new()
+        .decompress(raw, None, usize::MAX, &mut decompressed)
+        .expect("failed to decompress zstd archive");
 
     INITRD.call_once(|| decompressed.into_boxed_slice());
 }

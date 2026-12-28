@@ -195,13 +195,13 @@ dependencies = [
  "riscv_goldfish",
  "sbi-rt",
  "spin",
- "structured-zstd",
  "tar-no-std",
  "the-buddy-system",
  "the-memblock",
  "the-slab",
  "time",
  "uart_16550",
+ "zstd-rs",
 ]
 
 [[package]]
@@ -454,12 +454,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "structured-zstd"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f781d7a4b17e058535872a45177501004415aa83dc28bcef77200ca3add993da"
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -691,3 +685,9 @@ dependencies = [
  "four-cc",
  "thiserror",
 ]
+
+[[package]]
+name = "zstd-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41514ccc30389f95bb9e6ab6d5634f17121c7b4fead6722a5fceec1c7891d78f"
