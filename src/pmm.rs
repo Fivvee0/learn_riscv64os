@@ -102,14 +102,16 @@ pub fn claim_all_free() -> u64 {
 }
 
 pub fn alloc_page() -> Option<u64> {
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut()?;
+    riscv::interrupt::supervisor::free(|| {
+        let mut guard = PMM.lock();
+        let pmm = guard.as_mut()?;
 
-    let phys_addr = pmm.buddy.alloc_pages(0).ok()?;
-    let virt_ptr = vmm::phys_to_virt(phys_addr) as *mut u8;
-    unsafe { core::ptr::write_bytes(virt_ptr, 0, PAGE_SIZE as usize) };
+        let phys_addr = pmm.buddy.alloc_pages(0).ok()?;
+        let virt_ptr = vmm::phys_to_virt(phys_addr) as *mut u8;
+        unsafe { core::ptr::write_bytes(virt_ptr, 0, PAGE_SIZE as usize) };
 
-    Some(phys_addr)
+        Some(phys_addr)
+    })
 }
 
 pub fn free_page(phys_addr: u64) {
@@ -117,10 +119,12 @@ pub fn free_page(phys_addr: u64) {
         phys_addr.is_multiple_of(PAGE_SIZE),
         "unaligned physical address: {phys_addr:#x}"
     );
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut().expect("PMM not initialized");
+    riscv::interrupt::supervisor::free(|| {
+        let mut guard = PMM.lock();
+        let pmm = guard.as_mut().expect("PMM not initialized");
 
-    pmm.buddy
-        .free_pages(phys_addr, 0)
-        .expect("free_pages error")
+        pmm.buddy
+            .free_pages(phys_addr, 0)
+            .expect("free_pages error")
+    });
 }

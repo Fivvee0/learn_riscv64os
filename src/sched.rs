@@ -74,7 +74,8 @@ impl Thread {
 
 extern "C" fn idle_loop() {
     loop {
-        if !SCHEDULER.lock().is_empty() {
+        let has_ready = riscv::interrupt::supervisor::free(|| !SCHEDULER.lock().is_empty());
+        if has_ready {
             yield_now();
         }
         asm::wfi();
@@ -192,10 +193,10 @@ pub fn yield_now() {
 
 extern "C" fn thread_entry_trampoline() -> ! {
     finish_switch();
+    let thread = current_cpu().current_thread.load(Ordering::Relaxed);
     unsafe {
         riscv::interrupt::supervisor::enable();
     }
-    let thread = current_cpu().current_thread.load(Ordering::Relaxed);
     unsafe {
         ((*thread).entry)();
         (*thread).state = ThreadState::Dead;
