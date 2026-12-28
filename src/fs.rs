@@ -1,7 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use spin::Once;
-use tar_no_std::TarArchiveRef;
 use zstd_rs::{Decompressor, FrameHeader};
 
 static INITRD: Once<Box<[u8]>> = Once::new();
