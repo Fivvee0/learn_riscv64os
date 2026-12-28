@@ -209,7 +209,7 @@ extern "C" fn thread_entry_trampoline() -> ! {
 
 pub fn spawn_user(elf: crate::elf::LoadedElf) {
     let id = NEXT_TID.fetch_add(1, Ordering::Relaxed);
-    let asid = alloc_asid(id);
+    let asid = id as usize;
     let stack = vec![0u8; (vmm::PAGE_SIZE * 4) as usize].into_boxed_slice();
     let mut stack_top = stack.as_ptr() as usize + stack.len();
     stack_top.set_bits(0..4, 0);
@@ -326,31 +326,4 @@ pub fn finish_switch() {
             }
         }
     });
-}
-
-pub fn init_asid() {
-    riscv::interrupt::supervisor::free(|| {
-        let original = satp::read();
-        let mut probe = original;
-        probe.set_asid(0xFFFF);
-
-        unsafe {
-            satp::write(probe);
-            let supported_mask = satp::read().asid();
-            satp::write(original);
-            asm::sfence_vma_all();
-
-            ASID_MASK.store(supported_mask, Ordering::Relaxed);
-            log::info!("hardware ASID mask: {:#x}", supported_mask,);
-        }
-    });
-}
-
-fn alloc_asid(tid: u16) -> usize {
-    let mask = ASID_MASK.load(Ordering::Relaxed);
-    if mask == 0 {
-        return 0;
-    }
-    let asid = (tid as usize) & mask;
-    if asid == 0 { 1 } else { asid }
 }
