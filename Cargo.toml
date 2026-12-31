@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bitflags = "2.13.2"
+bitflags = "2.13.4"
 fdt = "0.1.5"
 goblin = { version = "0.10.7", default-features = false, features = ["elf64", "elf32", "endian_fd"] }
 ax-riscv-plic = "0.4.9"
