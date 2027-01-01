@@ -7,9 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bit_field::BitField;
 use core::arch::asm;
-use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering,
-};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use riscv::asm;
 use riscv::register::satp::{self, Satp};
 use riscv::register::sstatus;
