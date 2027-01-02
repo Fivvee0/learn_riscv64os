@@ -97,16 +97,15 @@ mod trap;
 mod vmm;
 
 use alloc::boxed::Box;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 use log::LevelFilter;
 use riscv::register::satp::{self, Mode};
 use rtc::Rtc;
-use spin::Once;
 use uart::Uart;
 
 use crate::vmm::{KERNEL_STACK_PAGES, PAGE_SIZE};
 
-pub static HHDM: Once<u64> = Once::new();
+pub static HHDM: AtomicU64 = AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
@@ -120,7 +119,10 @@ extern "C" fn kmain() -> ! {
     trap::init();
 
     // load hhdm offset
-    HHDM.call_once(|| HHDM_REQUEST.response().expect("hhdm request failed").offset);
+    HHDM.store(
+        HHDM_REQUEST.response().expect("hhdm request failed").offset,
+        Ordering::Relaxed,
+    );
 
     // read limine memmap and init memblock
     let memmap = MEMMAP_REQUEST.response().expect("memmap request failed");

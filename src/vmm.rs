@@ -2,6 +2,7 @@ use crate::HHDM;
 use crate::pmm;
 use bit_field::BitField;
 use bitflags::bitflags;
+use core::sync::atomic::Ordering;
 use limine::memmap::{
     MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_EXECUTABLE_AND_MODULES, MEMMAP_FRAMEBUFFER, MEMMAP_USABLE,
 };
@@ -65,14 +66,20 @@ pub fn get_level() -> usize {
         .levels()
 }
 
+// Extracts all 5 VPN (max depth for riscv Sv57).
+// For Sv39 (3 levels) and Sv48 (4 levels), upper indices (vpn[3..], vpn[4]) are simply ignored by `walk_to_entry`.
+//
+// Sv57: [ SIGN-EXT (57-63) ][ VPN[4] (48-56) ][ VPN[3] (39-47) ][ VPN[2] (30-38) ][ VPN[1] (21-29) ][ VPN[0] (12-20) ][ OFFSET (0-11) ]
+// Sv48: [       SIGN-EXT (48-63)             ][ VPN[3] (39-47) ][ VPN[2] (30-38) ][ VPN[1] (21-29) ][ VPN[0] (12-20) ][ OFFSET (0-11) ]
+// Sv39: [             SIGN-EXT (39-63)                         ][ VPN[2] (30-38) ][ VPN[1] (21-29) ][ VPN[0] (12-20) ][ OFFSET (0-11) ]
 #[inline]
 fn extract_vpn(virt_addr: u64) -> [usize; 5] {
     [
-        ((virt_addr >> 12) & 0x1FF) as usize,
-        ((virt_addr >> 21) & 0x1FF) as usize,
-        ((virt_addr >> 30) & 0x1FF) as usize,
-        ((virt_addr >> 39) & 0x1FF) as usize,
-        ((virt_addr >> 48) & 0x1FF) as usize,
+        virt_addr.get_bits(12..21) as usize,
+        virt_addr.get_bits(21..30) as usize,
+        virt_addr.get_bits(30..39) as usize,
+        virt_addr.get_bits(39..48) as usize,
+        virt_addr.get_bits(48..57) as usize,
     ]
 }
 
@@ -159,127 +166,126 @@ impl PageTable {
         self.entries.fill(PageTableEntry(0));
     }
 
-    pub fn map_page(&mut self, phys_addr: u64, virt_addr: u64, flags: PteFlags) {
-        assert!(
-            phys_addr.is_multiple_of(PAGE_SIZE),
-            "unaligned physical address: {phys_addr:#x}"
-        );
-        assert!(
-            virt_addr.is_multiple_of(PAGE_SIZE),
-            "unaligned virtual address: {virt_addr:#x}"
-        );
-        assert!(
-            !flags.contains(PteFlags::X | PteFlags::W),
-            "W^X violation virtual address: {virt_addr:#x}"
-        );
-        assert!(
-            !(flags.contains(PteFlags::W) && !flags.contains(PteFlags::R)),
-            "W&!R violation virtual address: {virt_addr:#x}"
-        );
-        assert!(phys_addr.is_multiple_of(PAGE_SIZE));
-        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
-
+    fn walk_to_entry(
+        &mut self,
+        virt_addr: u64,
+        target_level: usize,
+        alloc_missing: bool,
+    ) -> Option<&mut PageTableEntry> {
         let levels = get_level();
         let vpn = extract_vpn(virt_addr);
-
         let mut current_table = self;
 
-        for level in (1..levels).rev() {
+        for level in ((target_level + 1)..levels).rev() {
             let entry = &mut current_table.entries[vpn[level]];
 
             if !entry.is_valid() {
-                let pt_phys = pmm::alloc_page().expect("OOM (probably)");
-                let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
-
-                unsafe {
-                    (*pt_virt).zero();
+                if !alloc_missing {
+                    return None;
                 }
-
+                let pt_phys = pmm::alloc_page().expect("OOM allocating page table");
+                let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
+                unsafe { (*pt_virt).zero() };
                 entry.set(phys_to_ppn(pt_phys), PteFlags::V);
+            } else {
+                assert!(
+                    !entry.is_leaf(),
+                    "overlapping huge page at level {level} for {virt_addr:#x}"
+                );
             }
 
             let pt_phys = ppn_to_phys(entry.ppn());
-            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
-            current_table = unsafe { &mut *pt_virt };
+            current_table = unsafe { &mut *(phys_to_virt(pt_phys) as *mut PageTable) };
         }
 
-        let leaf = &mut current_table.entries[vpn[0]];
+        Some(&mut current_table.entries[vpn[target_level]])
+    }
+
+    pub fn map_page_sized(
+        &mut self,
+        phys_addr: u64,
+        virt_addr: u64,
+        page_size: PageSize,
+        flags: PteFlags,
+    ) {
+        let size = page_size.size();
+        assert!(
+            phys_addr.is_multiple_of(size),
+            "unaligned phys: {phys_addr:#x}"
+        );
+        assert!(
+            virt_addr.is_multiple_of(size),
+            "unaligned virt: {virt_addr:#x}"
+        );
+        assert!(
+            !flags.contains(PteFlags::X | PteFlags::W),
+            "W^X violation: {virt_addr:#x}"
+        );
+        assert!(
+            !(flags.contains(PteFlags::W) && !flags.contains(PteFlags::R)),
+            "W&!R violation: {virt_addr:#x}"
+        );
+
+        let leaf = self
+            .walk_to_entry(virt_addr, page_size.level(), true)
+            .expect("walk_to_entry with alloc_missing=true cannot return None");
 
         leaf.set(
             phys_to_ppn(phys_addr),
             flags | PteFlags::V | PteFlags::A | PteFlags::D,
         );
-
         riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
     }
 
-    pub fn unmap_page(&mut self, virt_addr: u64) {
+    pub fn unmap_page_sized(&mut self, virt_addr: u64, page_size: PageSize) {
         assert!(
-            virt_addr.is_multiple_of(PAGE_SIZE),
-            "unaligned virtual address: {virt_addr:#x}"
+            virt_addr.is_multiple_of(page_size.size()),
+            "unaligned virt: {virt_addr:#x}"
         );
-        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
 
-        let levels = get_level();
-        let vpn = extract_vpn(virt_addr);
-
-        let mut current_table = self;
-
-        for level in (1..levels).rev() {
-            let entry = &mut current_table.entries[vpn[level]];
-
-            if !entry.is_valid() {
-                return;
-            }
-
-            let pt_phys = ppn_to_phys(entry.ppn());
-            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
-            current_table = unsafe { &mut *pt_virt };
+        if let Some(leaf) = self.walk_to_entry(virt_addr, page_size.level(), false)
+            && leaf.is_valid()
+        {
+            *leaf = PageTableEntry(0);
+            riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
         }
-
-        let leaf = &mut current_table.entries[vpn[0]];
-
-        if !leaf.is_valid() {
-            return;
-        }
-
-        *leaf = PageTableEntry(0);
-
-        riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
     }
 
-    pub fn protect_page(&mut self, virt_addr: u64, new_flags: PteFlags) {
+    pub fn protect_page_sized(&mut self, virt_addr: u64, page_size: PageSize, new_flags: PteFlags) {
         assert!(
-            virt_addr.is_multiple_of(PAGE_SIZE),
-            "unaligned virtual address: {virt_addr:#x}"
+            virt_addr.is_multiple_of(page_size.size()),
+            "unaligned virt: {virt_addr:#x}"
         );
         assert!(
             !new_flags.contains(PteFlags::X | PteFlags::W),
-            "W^X violation virtual address: {virt_addr:#x}"
+            "W^X violation: {virt_addr:#x}"
         );
-        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
 
-        let levels = get_level();
-        let vpn = extract_vpn(virt_addr);
+        let leaf = self
+            .walk_to_entry(virt_addr, page_size.level(), false)
+            .expect("can't change flags of unmapped page");
 
-        let mut current_table = self;
-
-        for level in (1..levels).rev() {
-            let entry = &mut current_table.entries[vpn[level]];
-
-            assert!(entry.is_valid(), "can't change flags of unmapped page");
-
-            let pt_phys = ppn_to_phys(entry.ppn());
-            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
-            current_table = unsafe { &mut *pt_virt };
-        }
-
-        let leaf = &mut current_table.entries[vpn[0]];
-        let ppn = leaf.ppn();
-
-        leaf.set(ppn, new_flags | PteFlags::V | PteFlags::A | PteFlags::D);
-
+        assert!(leaf.is_valid(), "can't change flags of unmapped page");
+        leaf.set(
+            leaf.ppn(),
+            new_flags | PteFlags::V | PteFlags::A | PteFlags::D,
+        );
         riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
+    }
+
+    #[inline]
+    pub fn map_page(&mut self, phys_addr: u64, virt_addr: u64, flags: PteFlags) {
+        self.map_page_sized(phys_addr, virt_addr, PageSize::Page4KB, flags);
+    }
+
+    #[inline]
+    pub fn unmap_page(&mut self, virt_addr: u64) {
+        self.unmap_page_sized(virt_addr, PageSize::Page4KB);
+    }
+
+    #[inline]
+    pub fn protect_page(&mut self, virt_addr: u64, new_flags: PteFlags) {
+        self.protect_page_sized(virt_addr, PageSize::Page4KB, new_flags);
     }
 
     pub fn map_mmio(&mut self, phys_base: u64, size: u64) -> u64 {
@@ -356,83 +362,16 @@ impl PageTable {
         pmm::free_page(table_phys);
         freed + 1
     }
-
-    pub fn map_huge_page(
-        &mut self,
-        phys_addr: u64,
-        virt_addr: u64,
-        page_size: PageSize,
-        flags: PteFlags,
-    ) {
-        let size = page_size.size();
-        let target_level = page_size.level();
-        assert!(
-            phys_addr.is_multiple_of(size),
-            "unaligned physical address for {:?}: {phys_addr:#x}",
-            page_size
-        );
-        assert!(
-            virt_addr.is_multiple_of(size),
-            "unaligned virtual address for {:?}: {virt_addr:#x}",
-            page_size
-        );
-        assert!(
-            !flags.contains(PteFlags::X | PteFlags::W),
-            "W^X violation virtual address: {virt_addr:#x}"
-        );
-        assert!(
-            !(flags.contains(PteFlags::W) && !flags.contains(PteFlags::R)),
-            "W&!R violation virtual address: {virt_addr:#x}"
-        );
-        assert!(phys_addr.is_multiple_of(PAGE_SIZE));
-        assert!(virt_addr.is_multiple_of(PAGE_SIZE));
-
-        let levels = get_level();
-        let vpn = extract_vpn(virt_addr);
-
-        let mut current_table = self;
-
-        for level in ((target_level + 1)..levels).rev() {
-            let entry = &mut current_table.entries[vpn[level]];
-
-            if !entry.is_valid() {
-                let pt_phys = pmm::alloc_page().expect("OOM allocating page table");
-                let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
-
-                unsafe { (*pt_virt).zero() };
-
-                entry.set(phys_to_ppn(pt_phys), PteFlags::V);
-            } else {
-                assert!(
-                    !entry.is_leaf(),
-                    "overlapping huge page mapping at level {level} for {virt_addr:#x}"
-                );
-            }
-
-            let pt_phys = ppn_to_phys(entry.ppn());
-            let pt_virt = phys_to_virt(pt_phys) as *mut PageTable;
-            current_table = unsafe { &mut *pt_virt };
-        }
-
-        let leaf = &mut current_table.entries[vpn[target_level]];
-
-        leaf.set(
-            phys_to_ppn(phys_addr),
-            flags | PteFlags::V | PteFlags::A | PteFlags::D,
-        );
-
-        riscv::asm::sfence_vma(KERNEL_ASID, virt_addr as usize);
-    }
 }
 
 #[inline]
 pub fn phys_to_virt(phys_addr: u64) -> u64 {
-    phys_addr + unsafe { *HHDM.get_unchecked() } // we are sure that it exists
+    phys_addr + HHDM.load(Ordering::Acquire)
 }
 
 #[inline]
 pub fn virt_to_phys(virt_addr: u64) -> u64 {
-    virt_addr - unsafe { *HHDM.get_unchecked() } // we are sure that it exists
+    virt_addr - HHDM.load(Ordering::Acquire)
 }
 
 unsafe extern "C" {
@@ -492,6 +431,9 @@ pub fn map_hhdm(root_pt: &mut PageTable, memmap: &MemmapResponse) {
 }
 pub fn map_hhdm_huge(root_pt: &mut PageTable, memmap: &MemmapResponse) {
     let flags = PteFlags::R | PteFlags::W | PteFlags::G;
+    let mut pages: u64 = 0;
+    let mut big_pages: u64 = 0;
+    let mut huge_pages: u64 = 0;
 
     for entry in memmap.entries() {
         match entry.type_ {
@@ -510,23 +452,32 @@ pub fn map_hhdm_huge(root_pt: &mut PageTable, memmap: &MemmapResponse) {
                         && phys.is_multiple_of(GIGA_PAGE_SIZE)
                         && virt.is_multiple_of(GIGA_PAGE_SIZE)
                     {
-                        root_pt.map_huge_page(phys, virt, PageSize::Page1GB, flags);
+                        root_pt.map_page_sized(phys, virt, PageSize::Page1GB, flags);
+                        huge_pages += 1;
                         phys += GIGA_PAGE_SIZE;
                     } else if remaining >= MEGA_PAGE_SIZE
                         && phys.is_multiple_of(MEGA_PAGE_SIZE)
                         && virt.is_multiple_of(MEGA_PAGE_SIZE)
                     {
-                        root_pt.map_huge_page(phys, virt, PageSize::Page2MB, flags);
+                        root_pt.map_page_sized(phys, virt, PageSize::Page2MB, flags);
                         phys += MEGA_PAGE_SIZE;
+                        big_pages += 1;
                     } else {
-                        root_pt.map_huge_page(phys, virt, PageSize::Page4KB, flags);
+                        root_pt.map_page_sized(phys, virt, PageSize::Page4KB, flags);
                         phys += PAGE_SIZE;
+                        pages += 1;
                     }
                 }
             }
             _ => {}
         }
     }
+    log::trace!(
+        "map_hhdm_huge mapped {} - 4KB pages, {} - 2MB pages, {} - 1GB pages",
+        pages,
+        big_pages,
+        huge_pages
+    );
 }
 
 pub fn activate(root_pt: &PageTable, asid: usize) {
